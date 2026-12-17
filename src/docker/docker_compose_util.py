@@ -6,6 +6,8 @@
 # Commercial: see LICENSE-COMMERCIAL or contact licensing@moonyfringers.net.
 
 import logging
+import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -13,6 +15,21 @@ from typing import Any, Callable, Iterable, Optional
 
 from config.config import ContainerCfg
 from util import Util
+
+_INVALID_PROJECT_NAME_CHARS = re.compile(r"[^a-z0-9_-]")
+
+
+def compose_project_name(env_tag: str) -> str:
+    """
+    Map an environment tag to a valid Docker Compose project name.
+
+    Compose only accepts lowercase alphanumerics, `-` and `_`, starting
+    with an alphanumeric -- environment tags are not that strict (e.g. a
+    mixed-case `Sample-Env`), so every compose invocation and
+    every rendered `name:` goes through this one mapping.
+    """
+    name = _INVALID_PROJECT_NAME_CHARS.sub("-", env_tag.lower())
+    return name.lstrip("-_") or "shepherd"
 
 
 def run_compose(
@@ -60,7 +77,7 @@ def run_compose(
 
         cmd: list[str] = ["docker", "compose"]
         if project_name:
-            cmd += ["-p", project_name]
+            cmd += ["-p", compose_project_name(project_name)]
         for p in tmp_paths:
             cmd += ["-f", str(p)]
         cmd += list(args)
@@ -155,7 +172,7 @@ def run_compose_pull_stream(
 
         cmd: list[str] = ["docker", "compose"]
         if project_name:
-            cmd += ["-p", project_name]
+            cmd += ["-p", compose_project_name(project_name)]
         for p in tmp_paths:
             cmd += ["-f", str(p)]
         cmd += ["pull", *services]
@@ -223,6 +240,7 @@ def build_docker_image(
     tag: str,
     *,
     build_args: Optional[list[str]] = None,
+    ssh: Optional[list[str]] = None,
     verbose: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """
@@ -235,6 +253,9 @@ def build_docker_image(
         tag (str): The resulting image tag, e.g. "myapp:latest".
         build_args (Optional[list[str]]): "KEY=VALUE" entries passed as
             `docker build --build-arg`.
+        ssh (Optional[list[str]]): BuildKit SSH agent sockets/keys passed
+            as `docker build --ssh` (e.g. `default`), for Dockerfiles
+            using `RUN --mount=type=ssh`.
 
     Returns:
         subprocess.CompletedProcess[str]: The result of the docker build
@@ -259,6 +280,8 @@ def build_docker_image(
     ]
     for arg in build_args or []:
         cmd += ["--build-arg", arg]
+    for ssh_spec in ssh or []:
+        cmd += ["--ssh", ssh_spec]
     cmd += [
         "--progress=auto",
         str(context_path),
@@ -267,6 +290,10 @@ def build_docker_image(
     logging.info(f"Building Docker image '{tag}'")
     logging.debug(f"Docker build command: {' '.join(cmd)}")
 
+    # `--ssh` is a BuildKit-only flag; force BuildKit on for engines that
+    # still default to the legacy builder.
+    env = {**os.environ, "DOCKER_BUILDKIT": "1"} if ssh else None
+
     if verbose:
         process = subprocess.run(
             cmd,
@@ -274,6 +301,7 @@ def build_docker_image(
             text=True,
             stdout=None,
             stderr=None,
+            env=env,
         )
     else:
         process = subprocess.run(
@@ -282,6 +310,7 @@ def build_docker_image(
             text=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
         )
 
     if process.returncode != 0:
@@ -314,30 +343,49 @@ def render_container(
         container_def["working_dir"] = cnt.workdir
     if cnt.command:
         container_def["command"] = cnt.command
-    all_volumes = (cnt.volumes or []) + (cnt.run_volumes or [])
+    if cnt.is_init():
+        container_def["init"] = True
+    if cnt.is_privileged():
+        container_def["privileged"] = True
+    if cap_add := _non_empty(cnt.cap_add):
+        container_def["cap_add"] = cap_add
+    all_volumes = _non_empty((cnt.volumes or []) + (cnt.run_volumes or []))
     if all_volumes:
         container_def["volumes"] = [
             Util.translate_volume_binding(volume) for volume in all_volumes
         ]
-    if cnt.environment:
-        container_def["environment"] = cnt.environment
-    if cnt.ports:
-        container_def["ports"] = cnt.ports
+    all_environment = _non_empty(
+        _merge_environment(cnt.environment, cnt.run_environment)
+    )
+    if all_environment:
+        container_def["environment"] = all_environment
+    if ports := _non_empty(cnt.ports):
+        container_def["ports"] = ports
     if cnt.networks and cnt.network_mode:
         raise ValueError(
             f"container '{cnt.tag}': 'networks' and 'network_mode' are "
             "mutually exclusive in Docker Compose -- set only one."
         )
-    if cnt.networks:
+    aliases = _non_empty(cnt.network_aliases)
+    if aliases and cnt.network_mode:
+        raise ValueError(
+            f"container '{cnt.tag}': 'network_aliases' needs a network, "
+            "not 'network_mode'."
+        )
+    if aliases:
+        container_def["networks"] = {
+            net: {"aliases": aliases} for net in cnt.networks or ["default"]
+        }
+    elif cnt.networks:
         container_def["networks"] = cnt.networks
     if cnt.network_mode:
         container_def["network_mode"] = cnt.network_mode
-    if cnt.extra_hosts:
-        container_def["extra_hosts"] = cnt.extra_hosts
+    if extra_hosts := _non_empty(cnt.extra_hosts):
+        container_def["extra_hosts"] = extra_hosts
     if cnt.user:
         container_def["user"] = cnt.user
-    if cnt.group_add:
-        container_def["group_add"] = cnt.group_add
+    if group_add := _non_empty(cnt.group_add):
+        container_def["group_add"] = group_add
     if cnt.cpuset:
         container_def["cpuset"] = cnt.cpuset
     if cnt.cpus or cnt.memory:
@@ -362,6 +410,38 @@ def render_container(
     if merged_labels:
         container_def["labels"] = merged_labels
     return container_def
+
+
+def _non_empty(entries: Optional[list[str]]) -> list[str]:
+    """
+    Drop entries that resolved to an empty string.
+
+    Lets a template make a list entry optional per instance -- e.g.
+    `ports: ["#{svc.properties.ssh_port_map}"]` publishes nothing when
+    that property is left empty, instead of rendering an invalid `""`.
+    """
+    return [entry for entry in entries or [] if str(entry).strip()]
+
+
+def _merge_environment(
+    declared: Optional[list[str]],
+    run: Optional[list[str]],
+) -> list[str]:
+    """
+    Merge declared and run (computed, transient) ``"KEY=VALUE"`` entries.
+
+    A run entry replaces a declared entry with the same key in place, so
+    a value computed at render time (``ContainerCfg.run_environment``)
+    always wins over a stale or placeholder declared one; new keys are
+    appended in order.
+    """
+    if not run:
+        return list(declared or [])
+    merged: dict[str, str] = {}
+    for entry in (declared or []) + run:
+        key = entry.partition("=")[0]
+        merged[key] = entry
+    return list(merged.values())
 
 
 def _merge_labels(
@@ -423,5 +503,6 @@ def build_container(container: ContainerCfg, *, verbose: bool = False) -> None:
                 Path(build.context_path),
                 container.image or "",
                 build_args=build.args,
+                ssh=build.ssh,
                 verbose=verbose,
             )

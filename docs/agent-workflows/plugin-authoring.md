@@ -154,6 +154,18 @@ shepctl svc add my-plugin/crawler crawler   # opt in explicitly
 shepctl env up                              # now starts crawler too
 ```
 
+Other Compose-level `ContainerCfg` fields map one-to-one: `init`,
+`privileged`, `cap_add`, `network_mode`, `network_aliases` (extra DNS
+names on each of the container's networks), `user`, `group_add`, and the
+resource limits `cpus`/`memory`/`cpuset`. Env-level `networks` accept
+`name`, `internal`, and a full `ipam` block. A plugin environment class
+can inject render-time-computed variables through the transient
+`ContainerCfg.run_environment` (merged over `environment` by key, never
+persisted). For several differently-configured instances of one
+template, put per-instance `properties`/`start` on the env template's
+refs (see "Per-instance overrides on service template refs" in
+`docs/plugins.md`).
+
 Install / enable / test loop
 -------------------------------
 

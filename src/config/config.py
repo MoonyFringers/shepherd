@@ -465,11 +465,20 @@ class NetworkCfg(Resolvable):
     driver: Optional[str] = None  # bridge / overlay
     attachable: Optional[str] = field(default=None, metadata={"boolify": True})
     enable_ipv6: Optional[str] = field(default=None, metadata={"boolify": True})
+    # Compose `internal:` -- an isolated network with no external
+    # connectivity (e.g. an internal service reachable only by the
+    # host's own Docker daemon).
+    internal: Optional[str] = field(default=None, metadata={"boolify": True})
     driver_opts: Optional[dict[str, str]] = None
     ipam: Optional[dict[str, Any]] = None  # full IPAM config
 
     def is_external(self) -> bool:
         return str_to_bool(self.external)
+
+    def is_internal(self) -> bool:
+        return str_to_bool(
+            self.internal if self.internal is not None else "false"
+        )
 
     def is_attachable(self) -> bool:
         return str_to_bool(
@@ -513,6 +522,10 @@ class BuildCfg(Resolvable):
     # dynamic ref (e.g. `#{host.uid}`) -- no separate static/dynamic
     # mechanism needed.
     args: Optional[list[str]] = None
+    # BuildKit `docker build --ssh` entries (e.g. `default`, or
+    # `id=/path/to/key`) for Dockerfiles that fetch private dependencies
+    # via `RUN --mount=type=ssh`.
+    ssh: Optional[list[str]] = None
 
 
 @dataclass
@@ -577,11 +590,20 @@ class ContainerCfg(Resolvable):
     )
     workdir: Optional[str] = None
     command: Optional[list[str]] = None
+    # Compose `init:` -- run an init process (tini) as PID 1 to forward
+    # signals and reap zombies.
+    init: Optional[str] = field(default=None, metadata={"boolify": True})
+    privileged: Optional[str] = field(default=None, metadata={"boolify": True})
+    cap_add: Optional[list[str]] = None
     volumes: Optional[list[str]] = None
     environment: Optional[list[str]] = None
     ports: Optional[list[str]] = None
     networks: Optional[list[str]] = None
     network_mode: Optional[str] = None
+    # Extra DNS names for this container on each of its networks
+    # (`default` when `networks` is unset) -- e.g. a stable short name a
+    # consumer hardcodes.
+    network_aliases: Optional[list[str]] = None
     extra_hosts: Optional[list[str]] = None
     user: Optional[str] = None
     group_add: Optional[list[str]] = None
@@ -618,9 +640,22 @@ class ContainerCfg(Resolvable):
     run_volumes: Optional[list[str]] = field(
         default=None, metadata={"transient": True}
     )
+    # Render-time-computed `"KEY=VALUE"` environment entries (e.g. a
+    # plugin-derived value describing sibling services), merged over the
+    # declared `environment` by key. Transient for the same reason as
+    # `run_labels`: recomputed on every render, never persisted.
+    run_environment: Optional[list[str]] = field(
+        default=None, metadata={"transient": True}
+    )
 
     def is_ingress(self) -> bool:
         return self.ingress is not None and str_to_bool(self.ingress)
+
+    def is_init(self) -> bool:
+        return self.init is not None and str_to_bool(self.init)
+
+    def is_privileged(self) -> bool:
+        return self.privileged is not None and str_to_bool(self.privileged)
 
 
 @dataclass
@@ -685,11 +720,20 @@ class ServiceTemplateRefCfg(Resolvable):
     `env add` excludes it by default (the docker-compose `profiles:`
     equivalent). Bring it in explicitly afterwards with
     `svc add <template> <tag>` against the checked-out environment.
+
+    `properties` and `start` are per-instance overrides, letting one
+    template back several differently-configured instances in the same
+    environment: `properties` is merged key-by-key over the template's own
+    `properties` (reference values from containers with
+    `#{svc.properties.<key>}`), and `start`, when set, replaces the
+    template's `start` gating entirely.
     """
 
     template: str
     tag: str
     optional: str = field(default="false", metadata={"boolify": True})
+    properties: Optional[dict[str, str]] = None
+    start: Optional[StartCfg] = None
 
     def is_optional(self) -> bool:
         return str_to_bool(self.optional)
@@ -1116,6 +1160,7 @@ def _parse_build(item: Any) -> BuildCfg:
         context_path=item.get("context_path"),
         dockerfile_path=item.get("dockerfile_path"),
         args=item.get("args"),
+        ssh=item.get("ssh"),
     )
 
 
@@ -1170,11 +1215,15 @@ def _parse_container(item: Any) -> ContainerCfg:
         container_name=item.get("container_name"),
         workdir=item.get("workdir"),
         command=item.get("command", []),
+        init=_boolify_value(item.get("init")),
+        privileged=_boolify_value(item.get("privileged")),
+        cap_add=item.get("cap_add"),
         volumes=item.get("volumes", []),
         environment=item.get("environment", []),
         ports=item.get("ports", []),
         networks=item.get("networks", []),
         network_mode=item.get("network_mode"),
+        network_aliases=item.get("network_aliases"),
         extra_hosts=item.get("extra_hosts", []),
         user=item.get("user"),
         group_add=item.get("group_add", []),
@@ -1239,6 +1288,7 @@ def _parse_network(item: Any) -> NetworkCfg:
             if isinstance(enable_ipv6_value, bool)
             else enable_ipv6_value
         ),
+        internal=_boolify_value(item.get("internal")),
         driver_opts=item.get("driver_opts"),
         ipam=item.get("ipam"),
     )
@@ -1260,8 +1310,15 @@ def _parse_volume(item: Any) -> VolumeCfg:
     )
 
 
+def _boolify_value(value: Any) -> Any:
+    """Normalize a YAML boolean into the "true"/"false" string form every
+    `boolify` dataclass field stores; anything else passes through."""
+    return bool_to_str(value) if isinstance(value, bool) else value
+
+
 def _parse_service_template_ref(item: Any) -> ServiceTemplateRefCfg:
     optional_value = item.get("optional", False)
+    properties = item.get("properties")
     return ServiceTemplateRefCfg(
         template=item["template"],
         tag=item["tag"],
@@ -1270,6 +1327,12 @@ def _parse_service_template_ref(item: Any) -> ServiceTemplateRefCfg:
             if isinstance(optional_value, bool)
             else optional_value
         ),
+        properties=(
+            {str(k): str(v) for k, v in properties.items()}
+            if properties
+            else None
+        ),
+        start=_parse_start(item["start"]) if item.get("start") else None,
     )
 
 
@@ -2553,7 +2616,7 @@ class ConfigMng:
             networks.extend(frag.networks or [])
 
         services: list[ServiceCfg] = [
-            self.svc_cfg_from_service_template(template, ref.tag, None)
+            self.svc_cfg_from_service_template_ref(template, ref)
             for ref in svc_refs
             if not ref.is_optional()
             and (template := self.get_service_template(ref.template))
@@ -2622,6 +2685,55 @@ class ConfigMng:
             containers=[],
             start=None,
         )
+
+    def svc_cfg_from_service_template_ref(
+        self,
+        service_template: ServiceTemplateCfg,
+        ref: ServiceTemplateRefCfg,
+    ) -> ServiceCfg:
+        """
+        Creates a ServiceCfg for one env-template service ref, applying the
+        ref's per-instance overrides (`properties` merged over the
+        template's own, `start` replacing the template's) -- see
+        `ServiceTemplateRefCfg`.
+        """
+        svcCfg = self.svc_cfg_from_service_template(
+            service_template, ref.tag, None
+        )
+        self.apply_service_template_ref_overrides(svcCfg, ref)
+        return svcCfg
+
+    def apply_service_template_ref_overrides(
+        self, svcCfg: ServiceCfg, ref: ServiceTemplateRefCfg
+    ) -> None:
+        """Apply a ref's per-instance overrides onto a realized service."""
+        if ref.properties:
+            svcCfg.properties = {
+                **(svcCfg.properties or {}),
+                **deepcopy(ref.properties),
+            }
+        if ref.start is not None:
+            svcCfg.start = deepcopy(ref.start)
+
+    def find_service_template_ref(
+        self, env_template: str, service_template: str, svc_tag: str
+    ) -> Optional[ServiceTemplateRefCfg]:
+        """
+        Return the env template's own ref declaring `svc_tag` from
+        `service_template`, if any -- e.g. an `optional` ref opted into
+        later via `svc add`, so it still gets its per-instance overrides.
+        """
+        env_tmpl = self.get_environment_template(env_template)
+        if env_tmpl is None:
+            return None
+        canonical = self.get_canonical_id(service_template)
+        for ref in env_tmpl.service_templates or []:
+            if (
+                ref.tag == svc_tag
+                and self.get_canonical_id(ref.template) == canonical
+            ):
+                return ref
+        return None
 
     def svc_cfg_from_service_template(
         self,

@@ -53,9 +53,26 @@ def add_container_field_defaults(node: object) -> None:
         "cpus": None,
         "memory": None,
         "cpuset": None,
+        "init": None,
+        "privileged": None,
+        "cap_add": None,
+        "network_aliases": None,
     }
     if isinstance(node, dict):
         for key, value in node.items():
+            if key == "networks" and isinstance(value, list):
+                # Env/env-template `NetworkCfg` mappings (a container's own
+                # `networks:` is a list of plain strings, skipped here).
+                for net in value:
+                    if isinstance(net, dict) and "tag" in net:
+                        net.setdefault("internal", None)
+            if key == "service_templates" and isinstance(value, list):
+                # Env-template refs (`template`/`tag`), not the top-level
+                # service template definitions sharing the same key.
+                for ref in value:
+                    if isinstance(ref, dict) and "template" in ref:
+                        ref.setdefault("properties", None)
+                        ref.setdefault("start", None)
             if key == "containers" and isinstance(value, list):
                 for container in value:
                     if isinstance(container, dict):
@@ -79,6 +96,7 @@ def _add_build_field_defaults(container: dict[str, object]) -> None:
     build = container.get("build")
     if isinstance(build, dict):
         build.setdefault("args", None)
+        build.setdefault("ssh", None)
 
 
 def test_print_error_and_die_uses_minimal_error_prefix(

@@ -1608,6 +1608,12 @@ class EnvironmentMng:
                 svcCfg = self.configMng.svc_cfg_from_service_template(
                     svc_type_cfg, svc_tag, svc_class
                 )
+                if ref := self.configMng.find_service_template_ref(
+                    envCfg.template, svc_template, svc_tag
+                ):
+                    self.configMng.apply_service_template_ref_overrides(
+                        svcCfg, ref
+                    )
             else:
                 svcCfg = self.configMng.svc_cfg_from_tag(
                     svc_template,

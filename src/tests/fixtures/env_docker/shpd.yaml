@@ -171,10 +171,12 @@ envs:
     probes: []
     networks:
       - tag: internal_net
+        name: test-2-internal
         external: false
         driver: bridge
         attachable: true
         enable_ipv6: false
+        internal: true
         driver_opts:
           com.docker.network.bridge.name: br-internal
         ipam:

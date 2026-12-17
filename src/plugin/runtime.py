@@ -907,6 +907,8 @@ class PluginRuntimeMng:
             template=template_name,
             tag=template_ref.tag,
             optional=template_ref.optional,
+            properties=template_ref.properties,
+            start=template_ref.start,
         )
 
     def _namespace_fragment_ref(

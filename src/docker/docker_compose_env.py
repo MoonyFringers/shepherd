@@ -31,6 +31,7 @@ from service import ServiceFactory
 from util.util import Util
 
 from .docker_compose_util import (
+    compose_project_name,
     logs_compose_args,
     render_container,
     run_compose,
@@ -190,13 +191,14 @@ class DockerComposeEnv(Environment):
         renders itself never carry a `name:` entry in the generated compose
         YAML, so Compose applies its default project-scoped naming
         (`<project>_<volume>`) — and every compose invocation in this class
-        runs with `-p envCfg.tag` (see `_run_compose`). Resolving to bare
+        runs with `-p compose_project_name(envCfg.tag)` (see `_run_compose`).
+        Resolving to bare
         `vol.tag` here would look up a volume Compose never created; Docker
         would silently auto-vivify an empty one instead of erroring.
         """
         if vol.is_external() and vol.name:
             return vol.name
-        return f"{self.envCfg.tag}_{vol.tag}"
+        return f"{compose_project_name(self.envCfg.tag)}_{vol.tag}"
 
     @override
     def get_volume_tar_streams(
@@ -610,7 +612,7 @@ class DockerComposeEnv(Environment):
                 changed_state = True
 
             ungated_compose_config: dict[str, Any] = {
-                "name": self.envCfg.tag,
+                "name": compose_project_name(self.envCfg.tag),
                 "services": {},
                 "networks": {},
                 "volumes": {},
@@ -630,12 +632,16 @@ class DockerComposeEnv(Environment):
                             net_config["name"] = net.name
                         net_config["external"] = True
                     else:
+                        if net.name:
+                            net_config["name"] = net.name
                         if net.driver:
                             net_config["driver"] = net.driver
                         if net.attachable is not None:
                             net_config["attachable"] = net.is_attachable()
                         if net.enable_ipv6 is not None:
                             net_config["enable_ipv6"] = net.is_enable_ipv6()
+                        if net.internal is not None:
+                            net_config["internal"] = net.is_internal()
                         if net.driver_opts:
                             net_config["driver_opts"] = net.driver_opts
                         if net.ipam:
@@ -680,7 +686,7 @@ class DockerComposeEnv(Environment):
 
                 if probe_key not in gated_compose_config:
                     gated_compose_config[probe_key] = {
-                        "name": self.envCfg.tag,
+                        "name": compose_project_name(self.envCfg.tag),
                         "services": {},
                     }
                 compose_config = gated_compose_config[probe_key]
@@ -767,7 +773,7 @@ class DockerComposeEnv(Environment):
                 changed_state = True
 
             compose_config: dict[str, Any] = {
-                "name": self.envCfg.tag,
+                "name": compose_project_name(self.envCfg.tag),
                 "services": {},
             }
             services_def: dict[str, Any] = compose_config["services"]

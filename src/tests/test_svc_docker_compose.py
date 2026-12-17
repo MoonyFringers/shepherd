@@ -880,3 +880,82 @@ def test_build_container_passes_build_args(
     uid_index = cmd.index("--build-arg")
     assert cmd[uid_index + 1] == "UID=1000"
     assert "GID=1000" in cmd
+
+
+@pytest.mark.docker
+def test_build_container_passes_ssh_with_buildkit(
+    tmp_path: Path,
+    mocker: MockerFixture,
+):
+    """`BuildCfg.ssh` entries become `docker build --ssh` flags, with
+    BuildKit forced on (the flag is BuildKit-only)."""
+    from config import ContainerCfg
+    from config.config import BuildCfg
+    from docker.docker_compose_util import build_container
+
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+
+    mock_subproc = mocker.patch(
+        "docker.docker_compose_util.subprocess.run",
+        return_value=subprocess.CompletedProcess(
+            args=["docker", "build"],
+            returncode=0,
+            stdout="",
+            stderr="",
+        ),
+    )
+
+    container = ContainerCfg(
+        tag="c",
+        image="test-image:latest",
+        build=BuildCfg(
+            context_path=str(tmp_path),
+            dockerfile_path=str(dockerfile),
+            ssh=["default"],
+        ),
+    )
+
+    build_container(container, verbose=False)
+
+    cmd = mock_subproc.call_args.args[0]
+    assert cmd[cmd.index("--ssh") + 1] == "default"
+    assert mock_subproc.call_args.kwargs["env"]["DOCKER_BUILDKIT"] == "1"
+
+
+@pytest.mark.docker
+def test_build_container_without_ssh_keeps_default_env(
+    tmp_path: Path,
+    mocker: MockerFixture,
+):
+    from config import ContainerCfg
+    from config.config import BuildCfg
+    from docker.docker_compose_util import build_container
+
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+
+    mock_subproc = mocker.patch(
+        "docker.docker_compose_util.subprocess.run",
+        return_value=subprocess.CompletedProcess(
+            args=["docker", "build"],
+            returncode=0,
+            stdout="",
+            stderr="",
+        ),
+    )
+
+    container = ContainerCfg(
+        tag="c",
+        image="test-image:latest",
+        build=BuildCfg(
+            context_path=str(tmp_path),
+            dockerfile_path=str(dockerfile),
+        ),
+    )
+
+    build_container(container, verbose=False)
+
+    cmd = mock_subproc.call_args.args[0]
+    assert "--ssh" not in cmd
+    assert mock_subproc.call_args.kwargs["env"] is None
