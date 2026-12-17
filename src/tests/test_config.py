@@ -24,6 +24,7 @@ from test_util import (
 from config import (
     Config,
     ConfigMng,
+    EndpointCfg,
     EnvTemplateFragmentCfg,
     FragmentRefCfg,
     RemoteCfg,
@@ -1262,6 +1263,57 @@ def test_store_config_with_real_files():
         for file_path in (".shpd.yaml", ".shpd.conf"):
             if os.path.exists(file_path):
                 os.remove(file_path)
+
+
+@pytest.mark.cfg
+def test_sync_environment_keeps_live_report_values_resolved(
+    tmp_path: Path, mocker: MockerFixture
+):
+    values_file = tmp_path / ".shpd.conf"
+    values_file.write_text(
+        read_fixture("cfg", "values.conf").replace(
+            "${test_path}", str(tmp_path)
+        ),
+        encoding="utf-8",
+    )
+    config_file = tmp_path / ".shpd.yaml"
+    config_file.write_text(read_fixture("cfg", "shpd.yaml"), encoding="utf-8")
+    config_mng = ConfigMng(str(values_file))
+    config_mng.load()
+    env = config_mng.config.envs[0]
+    assert env.services
+    svc = env.services[0]
+    assert svc.containers
+    container = svc.containers[0]
+    svc.properties = {"cpuset": "0-3"}
+    env.config = {"report_port": "8080"}
+    container.cpuset = "#{svc.properties.cpuset}"
+    container.endpoints = [
+        EndpointCfg(label="HTTP", url="http://localhost:${report_port}")
+    ]
+    config_mng.config.set_resolved()
+    env_count = len(config_mng.config.envs)
+    redact = config_mng._redact_rendered_secrets
+
+    def observe_live_values(snapshot: dict[str, Any]) -> None:
+        assert container.cpuset == "0-3"
+        assert container.endpoints
+        assert container.endpoints[0].url == "http://localhost:8080"
+        redact(snapshot)
+
+    observer = mocker.patch.object(
+        config_mng, "_redact_rendered_secrets", side_effect=observe_live_values
+    )
+    config_mng.add_or_set_environment(env.tag, env)
+
+    observer.assert_called_once()
+    saved = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    assert len(saved["envs"]) == env_count
+    saved_container = saved["envs"][0]["services"][0]["containers"][0]
+    assert saved_container["cpuset"] == "#{svc.properties.cpuset}"
+    assert saved_container["endpoints"][0]["url"] == (
+        "http://localhost:${report_port}"
+    )
 
 
 @pytest.mark.cfg
@@ -3093,6 +3145,37 @@ def test_render_container_drops_empty_list_entries():
     assert "extra_hosts" not in rendered
     assert "cap_add" not in rendered
     assert "group_add" not in rendered
+
+
+@pytest.mark.cfg
+def test_resolver_resolves_strings_in_nested_plain_containers():
+    """`${VAR}` inside a list of dicts (a network's `ipam.config`) is
+    resolved, not only one level deep."""
+    from config.config import NetworkCfg
+
+    net = NetworkCfg(
+        tag="private",
+        ipam={
+            "config": [
+                {
+                    "subnet": "${subnet}",
+                    "ip_range": "${ip}/32",
+                    "aux": [["${ip}"]],
+                }
+            ]
+        },
+    )
+    net.set_resolver({"subnet": "10.42.2.0/24", "ip": "10.42.2.2"})
+
+    assert net.ipam == {
+        "config": [
+            {
+                "subnet": "10.42.2.0/24",
+                "ip_range": "10.42.2.2/32",
+                "aux": [["10.42.2.2"]],
+            }
+        ]
+    }
 
 
 @pytest.mark.cfg

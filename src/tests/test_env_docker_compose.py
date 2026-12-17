@@ -765,6 +765,39 @@ def test_start_impl_starts_only_available_gates(mocker: MockerFixture):
 
 
 @pytest.mark.docker
+def test_status_impl_fallback_render_keeps_config_resolved(
+    mocker: MockerFixture,
+):
+    """With no stored render (cold start after halt), status is polled
+    while `env up` renders on another thread: the fallback render must not
+    flip the shared config tree to unresolved."""
+    env_cfg = SimpleNamespace(
+        tag="cold-env",
+        services=[],
+        volumes=[],
+        status=SimpleNamespace(rendered_config=None),
+    )
+    env = DockerComposeEnv(mocker.Mock(), mocker.Mock(), env_cfg)
+    render = mocker.patch.object(
+        env,
+        "render_target_impl",
+        return_value={"ungated": "name: cold-env\nservices: {}\n"},
+    )
+    mocker.patch(
+        "docker.docker_compose_env.run_compose",
+        return_value=subprocess.CompletedProcess(
+            args=["docker", "compose", "ps"],
+            returncode=0,
+            stdout="",
+            stderr="",
+        ),
+    )
+
+    assert env.status_impl() == []
+    render.assert_called_once_with(resolved=True)
+
+
+@pytest.mark.docker
 def test_start_impl_logs_compose_command_with_category(mocker: MockerFixture):
     env_cfg = SimpleNamespace(
         tag="log-env",

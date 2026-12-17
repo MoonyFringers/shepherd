@@ -892,7 +892,11 @@ class DockerComposeEnv(Environment):
         rendered_map = self.envCfg.status.rendered_config
         yaml = rendered_map.get("ungated") if rendered_map else None
         if not yaml:
-            yaml = self.render_target_impl()["ungated"]
+            # Resolved: the tree normally already is, so this does not
+            # toggle it. An unresolved render would flip the shared config
+            # tree while `env up`'s worker thread is rendering/preparing
+            # resources from it (status is polled concurrently).
+            yaml = self.render_target_impl(resolved=True)["ungated"]
 
         result = self._run_compose(
             yaml,

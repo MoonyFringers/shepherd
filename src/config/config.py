@@ -60,7 +60,9 @@ def bool_to_str(val: bool) -> str:
     return "true" if val else "false"
 
 
-def cfg_asdict(obj: Any) -> dict[str, Any] | list[Any] | Any:
+def cfg_asdict(
+    obj: Any, *, raw: bool = False
+) -> dict[str, Any] | list[Any] | Any:
     """
     Recursively convert a dataclass (including Resolvable objects) into a
     plain Python structure of dicts, lists, and primitives, with special
@@ -77,6 +79,7 @@ def cfg_asdict(obj: Any) -> dict[str, Any] | list[Any] | Any:
     Args:
         obj: The object to convert. May be a dataclass instance, list,
              dictionary, or primitive value.
+        raw: Read fields without resolving placeholders.
 
     Returns:
         A representation of the input object where all dataclasses are replaced
@@ -101,9 +104,13 @@ def cfg_asdict(obj: Any) -> dict[str, Any] | list[Any] | Any:
     if is_dataclass(obj):
         result: dict[str, Any] = {}
         for f in fields(obj):
-            val = getattr(obj, f.name)
             if f.metadata.get("transient"):
                 continue
+            val = (
+                object.__getattribute__(obj, f.name)
+                if raw
+                else getattr(obj, f.name)
+            )
             if f.metadata.get("boolify") and isinstance(val, str):
                 if val.lower() == "true":
                     result[f.name] = True
@@ -113,12 +120,15 @@ def cfg_asdict(obj: Any) -> dict[str, Any] | list[Any] | Any:
                     # keep original string
                     result[f.name] = val
             else:
-                result[f.name] = cfg_asdict(val)
+                result[f.name] = cfg_asdict(val, raw=raw)
         return result
     elif isinstance(obj, list):
-        return [cfg_asdict(v) for v in cast(list[Any], obj)]
+        return [cfg_asdict(v, raw=raw) for v in cast(list[Any], obj)]
     elif isinstance(obj, dict):
-        return {k: cfg_asdict(v) for k, v in cast(dict[str, Any], obj).items()}
+        return {
+            k: cfg_asdict(v, raw=raw)
+            for k, v in cast(dict[str, Any], obj).items()
+        }
     else:
         return obj
 
@@ -340,6 +350,20 @@ class Resolvable:
             return os.path.expanduser(value)
         return value
 
+    def _resolve_nested(self, val: Any) -> Any:
+        """Resolve strings inside plain lists/dicts at any depth. Dict keys
+        are assumed to be literal strings, not placeholders."""
+        if isinstance(val, str):
+            return self._resolve_str(val)
+        if isinstance(val, list):
+            return [self._resolve_nested(v) for v in cast(list[Any], val)]
+        if isinstance(val, dict):
+            return {
+                k: self._resolve_nested(v)
+                for k, v in cast(dict[str, Any], val).items()
+            }
+        return val
+
     def __getattribute__(self, name: str) -> Any:
         """
         Lazily resolve placeholders/references when resolution mode is enabled.
@@ -369,44 +393,11 @@ class Resolvable:
         elif is_dataclass(val) and isinstance(val, Resolvable):
             return val
 
-        # resolve lists
-        elif isinstance(val, list):
-            resultList: list[Any] = []
-            for v in cast(list[Any], val):
-                if isinstance(v, str):
-                    resultList.append(self._resolve_str(v))
-                elif is_dataclass(v) and isinstance(v, Resolvable):
-                    resultList.append(v)
-                else:
-                    resultList.append(v)
-            return resultList
-
-        # resolve dicts
-        elif isinstance(val, dict):
-            resultDict: dict[str, Any] = {}
-            for k, v in cast(dict[str, Any], val).items():
-                # keys are assumed to be strings and not placeholders
-                if isinstance(v, str):
-                    resultDict[k] = self._resolve_str(v)
-                elif is_dataclass(v) and isinstance(v, Resolvable):
-                    resultDict[k] = v
-                elif isinstance(v, list):
-                    # resolve strings and dataclasses
-                    # inside lists in dict values
-                    lst: list[Any] = []
-                    for item in cast(list[Any], v):
-                        if isinstance(item, str):
-                            lst.append(self._resolve_str(item))
-                        elif is_dataclass(item) and isinstance(
-                            item, Resolvable
-                        ):
-                            lst.append(item)
-                        else:
-                            lst.append(item)
-                    resultDict[k] = lst
-                else:
-                    resultDict[k] = v
-            return resultDict
+        # resolve lists/dicts, recursing into plain nested containers (e.g.
+        # a network's `ipam.config` list of dicts); nested Resolvable
+        # dataclasses resolve themselves on access.
+        elif isinstance(val, (list, dict)):
+            return self._resolve_nested(val)
 
         return val
 
@@ -1974,13 +1965,10 @@ class ConfigMng:
 
         :param config: The `Config` object to be saved.
         """
-        # Persist unresolved values so placeholders remain in the file.
-        config.set_unresolved()
-        try:
-            config_dict = cast(dict[str, Any], cfg_asdict(config))
-            self._redact_rendered_secrets(config_dict)
-        finally:
-            config.set_resolved()
+        # Preserve placeholders without flipping resolution for live readers.
+        config_dict = cast(dict[str, Any], cfg_asdict(config, raw=True))
+        self._redact_rendered_secrets(config_dict)
+        config.set_resolved()
 
         with open(self.constants.SHPD_CONFIG_FILE, "w", encoding="utf-8") as f:
             yaml.dump(config_dict, f, sort_keys=False)
@@ -2417,14 +2405,16 @@ class ConfigMng:
         :param envTag: The tag of the environment to be added/replaced.
         :param newEnv: The new environment configuration.
         """
-        # Ensure we mutate/store the canonical unresolved config tree.
-        self.config.set_unresolved()
-        for i, env in enumerate(self.config.envs):
+        # Update the backing list, not the resolved copy returned on access.
+        envs = cast(
+            list[EnvironmentCfg], object.__getattribute__(self.config, "envs")
+        )
+        for i, env in enumerate(envs):
             if env.tag == envTag:
-                self.config.envs[i] = newEnv
+                envs[i] = newEnv
                 self.store()
                 return
-        self.config.envs.append(newEnv)
+        envs.append(newEnv)
         self.store()
 
     def set_environment_config_value(
