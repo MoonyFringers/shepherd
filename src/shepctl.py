@@ -82,7 +82,12 @@ class ShepherdMng:
             self.cli_flags, self.configMng, self.envFactory, self.svcFactory
         )
         self.serviceMng = ServiceMng(
-            self.cli_flags, self.configMng, self.svcFactory
+            self.cli_flags,
+            self.configMng,
+            self.svcFactory,
+            lambda envCfg: self.envFactory.new_environment_cfg(
+                envCfg
+            ).render_target(resolved=True),
         )
         self.remoteMng = RemoteMng(self.configMng)
         self.tlsMng = CertificateAuthorityMng(self.configMng)

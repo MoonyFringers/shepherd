@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import yaml
 
@@ -251,10 +251,12 @@ class ServiceMng:
         cli_flags: dict[str, Any],
         configMng: ConfigMng,
         svcFactory: ServiceFactory,
+        render_env_target: Callable[[EnvironmentCfg], dict[str, str]],
     ):
         self.cli_flags = cli_flags
         self.configMng = configMng
         self.svcFactory = svcFactory
+        self.render_env_target = render_env_target
 
     def _is_details(self) -> bool:
         return bool(self.cli_flags.get("details", False))
@@ -320,7 +322,17 @@ class ServiceMng:
         """Start a service."""
         service = self.get_service(envCfg, svc_tag)
         if service:
-            service.start(cnt_tag)
+            cached_config = envCfg.status.rendered_config
+            if cached_config:
+                try:
+                    envCfg.status.rendered_config = self.render_env_target(
+                        envCfg
+                    )
+                    service.start(cnt_tag)
+                finally:
+                    envCfg.status.rendered_config = cached_config
+            else:
+                service.start(cnt_tag)
 
     def stop_svc(
         self,
