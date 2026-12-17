@@ -16,12 +16,37 @@ import pytest
 
 # Import the module under test
 from installer import install
-from installer.install import get_script_completion_src
+from installer.install import (
+    get_script_completion_src,
+    set_py_permissions,
+    set_readable_permissions,
+)
 from installer.repository_manager import RepositoryManager
 from util import Util
 
 
 class TestInstallScript:
+    def test_set_readable_permissions(self, tmp_path: Path) -> None:
+        root = tmp_path / "install"
+        nested = root / "package"
+        nested.mkdir(parents=True)
+        unreadable = nested / "module.py"
+        unreadable.write_text("pass\n", encoding="utf-8")
+        unreadable.chmod(0o600)
+        executable = root / "shepctl"
+        executable.write_text("#!/bin/sh\n", encoding="utf-8")
+        executable.chmod(0o700)
+        root.chmod(0o700)
+
+        set_py_permissions(root)
+        assert unreadable.stat().st_mode & 0o777 == 0o644
+        set_readable_permissions(root)
+
+        assert root.stat().st_mode & 0o777 == 0o755
+        assert nested.stat().st_mode & 0o777 == 0o755
+        assert unreadable.stat().st_mode & 0o777 == 0o644
+        assert executable.stat().st_mode & 0o777 == 0o755
+
     def test_get_script_completion_src(self) -> None:
         """
         Test get_script_completion_src returns correct path and file exists.
