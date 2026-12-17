@@ -8,6 +8,7 @@
 import os
 import pwd
 import shutil
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -297,9 +298,25 @@ def install_source() -> None:
 
 
 def set_py_permissions(dest_dir: Path) -> None:
-    """Set permissions 664 for all .py files in dest_dir recursively."""
+    """Set permissions 644 for all .py files in dest_dir recursively."""
     for py_file in dest_dir.rglob("*.py"):
-        py_file.chmod(0o664)
+        py_file.chmod(0o644)
+
+
+def set_readable_permissions(dest_dir: Path) -> None:
+    """Make an installation tree traversable and readable by all users.
+
+    This mirrors ``chmod -R a+rX`` without following symlinks, and is needed
+    when source installation runs as root under a restrictive umask.
+    """
+    for path in (dest_dir, *dest_dir.rglob("*")):
+        if path.is_symlink():
+            continue
+        mode = stat.S_IMODE(path.stat().st_mode)
+        mode |= stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
+        if path.is_dir() or mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
+            mode |= stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        path.chmod(mode)
 
 
 def handle_permission_denied(action: str, path: Path) -> None:
@@ -347,6 +364,7 @@ def install_shepctl() -> None:
             f"Error: Unknown install method '{install_method}'", style="red"
         )
         sys.exit(1)
+    set_readable_permissions(Path(install_shepctl_dir))
     install_completion()
 
 

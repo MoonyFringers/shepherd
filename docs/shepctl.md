@@ -92,7 +92,29 @@ Options:
 
 - `--show-commands`: show recent command history in status panels
 - `--show-commands-limit INTEGER`: number of commands to display
+- `--report [none|summary|detailed]`: override the configured startup report
 - `-w`, `--watch`: keep updating output until interrupted
+
+By default, `env up` prints a one-line startup summary after the live
+status display. Configure a detailed report on an environment template
+or realized environment:
+
+```yaml
+startup_report:
+  mode: detailed
+  services: [db, storage, storage-2]
+  sections: [resources, endpoints, ingress]
+```
+
+`services` selects and orders report details; it does not change startup
+or readiness checks. `sections` accepts `resources`, `endpoints`, and
+`ingress`. The CLI `--report` option overrides only the mode. Use
+`--report none` to suppress the startup report. Retrieve the same
+snapshot outside startup with `env status --report detailed` (or
+`--report summary`); this option cannot be combined with `--watch`.
+The live status tree and detailed reports use the same endpoint URLs:
+runtime endpoints supplied by the environment take precedence over declared
+endpoints for running services.
 
 Requires an active environment.
 
@@ -158,6 +180,12 @@ Install a plugin archive into the managed plugin root under
 `~/.shpd/plugins/<plugin-id>/`.
 
 The archive must contain exactly one `plugin.yaml` descriptor.
+
+Options:
+
+- `--force`: replace an already-installed plugin (upgrade). Its enabled flag
+  and persisted `config` values are kept; keys the new version adds to
+  `default_config` are added with their defaults.
 
 #### `plugin enable PLUGIN_ID`
 

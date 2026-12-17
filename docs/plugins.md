@@ -126,7 +126,57 @@ needed:
 
 `ContainerCfg.build` (`BuildCfg`) itself also accepts `args` — a list of
 `"KEY=VALUE"` strings passed to `docker build` as `--build-arg`, resolved
-like any other string field.
+like any other string field — and `ssh`, a list of BuildKit `--ssh`
+entries (e.g. `default` to forward the invoking user's SSH agent) for
+Dockerfiles that fetch private dependencies via `RUN --mount=type=ssh`.
+
+### Per-instance overrides on service template refs
+
+One service template can back several differently-configured instances
+in the same environment. An env template's `service_templates` ref may
+carry `properties` (merged key-by-key over the template's own
+`properties`) and `start` (replacing the template's `start` gating);
+containers read the merged values back with `#{svc.properties.<key>}`:
+
+```yaml
+service_templates:
+  - tag: app
+    factory: docker
+    properties:
+      http_port: "8080"
+      cpuset: ""
+    containers:
+      - tag: app
+        image: acme/app:latest
+        ports: ["#{svc.properties.http_port}:8080"]
+        cpuset: "#{svc.properties.cpuset}"
+
+env_templates:
+  - tag: full
+    service_templates:
+      - template: app
+        tag: app-1
+      - template: app
+        tag: app-2
+        properties:
+          http_port: "9080"
+          cpuset: "0-3"
+        start:
+          when_probes: [db-ready, worker-ready]
+```
+
+An empty resolved value (like the default `cpuset: ""` above) is simply
+not rendered, and neither is an empty entry of a list field (`ports`,
+`volumes`, `environment`, `extra_hosts`, `cap_add`, `group_add`) -- so
+`ports: ["#{svc.properties.ssh_port_map}"]` publishes nothing for an
+instance that leaves that property empty. Overrides on an `optional` ref
+also apply when that service is opted into later with `svc add`.
+
+Environment tags may be mixed-case (e.g. `Sample-Env`); the
+Docker Compose project name derived from a tag that needs normalization
+gets a stable hash suffix to prevent distinct tags from sharing a
+project. Already-valid lowercase names are preserved, while container
+names/hostnames keep whatever case the config gives them.
 
 An individual environment instance (an entry under `envs:`, the thing
 created by `env add <template> <tag>`) can also carry its own `config`

@@ -281,6 +281,7 @@ status:
     y1: str = yaml.dump(yaml.safe_load(result.output), sort_keys=True)
     expected_obj = yaml.safe_load(expected)
     expected_obj.setdefault("ready", None)
+    expected_obj.setdefault("startup_report", None)
     expected_obj.setdefault("tracking_remote", None)
     expected_obj.setdefault("dehydrated", None)
     expected_obj.setdefault("config", None)
@@ -440,6 +441,7 @@ status:
     y1: str = yaml.dump(yaml.safe_load(result.output), sort_keys=True)
     expected_obj = yaml.safe_load(expected)
     expected_obj.setdefault("ready", None)
+    expected_obj.setdefault("startup_report", None)
     expected_obj.setdefault("tracking_remote", None)
     expected_obj.setdefault("dehydrated", None)
     expected_obj.setdefault("config", None)
@@ -657,9 +659,11 @@ def test_env_render_target_compose_env_int_net(
         "    - internal_net\n"
         "networks:\n"
         "  internal_net:\n"
+        "    name: test-2-internal\n"
         "    driver: bridge\n"
         "    attachable: true\n"
         "    enable_ipv6: false\n"
+        "    internal: true\n"
         "    driver_opts:\n"
         "      com.docker.network.bridge.name: br-internal\n"
         "    ipam:\n"
@@ -760,6 +764,39 @@ def test_start_impl_starts_only_available_gates(mocker: MockerFixture):
         "name: gated-env\nservices: {}\n",
         "name: gated-env\nservices:\n  db: {}\n",
     ]
+
+
+@pytest.mark.docker
+def test_status_impl_fallback_render_keeps_config_resolved(
+    mocker: MockerFixture,
+):
+    """With no stored render (cold start after halt), status is polled
+    while `env up` renders on another thread: the fallback render must not
+    flip the shared config tree to unresolved."""
+    env_cfg = SimpleNamespace(
+        tag="cold-env",
+        services=[],
+        volumes=[],
+        status=SimpleNamespace(rendered_config=None),
+    )
+    env = DockerComposeEnv(mocker.Mock(), mocker.Mock(), env_cfg)
+    render = mocker.patch.object(
+        env,
+        "render_target_impl",
+        return_value={"ungated": "name: cold-env\nservices: {}\n"},
+    )
+    mocker.patch(
+        "docker.docker_compose_env.run_compose",
+        return_value=subprocess.CompletedProcess(
+            args=["docker", "compose", "ps"],
+            returncode=0,
+            stdout="",
+            stderr="",
+        ),
+    )
+
+    assert env.status_impl() == []
+    render.assert_called_once_with(resolved=True)
 
 
 @pytest.mark.docker
@@ -937,7 +974,7 @@ def test_find_missing_images_returns_absent_images(
                 tag="db",
                 containers=[
                     SimpleNamespace(
-                        image="postgres:14",
+                        image="caddy:2",
                         run_container_name="db-db-test-env",
                     )
                 ],
@@ -948,7 +985,7 @@ def test_find_missing_images_returns_absent_images(
                 tag="cache",
                 containers=[
                     SimpleNamespace(
-                        image="redis:7",
+                        image="nginx:stable",
                         run_container_name="cache-cache-test-env",
                     )
                 ],
@@ -961,7 +998,7 @@ def test_find_missing_images_returns_absent_images(
     ) -> subprocess.CompletedProcess[str]:
         cmd = args[0] if args else []
         image = cmd[-1]
-        returncode = 0 if image == "postgres:14" else 1
+        returncode = 0 if image == "caddy:2" else 1
         return subprocess.CompletedProcess(
             args=cmd, returncode=returncode, stdout="", stderr=""
         )
@@ -970,9 +1007,15 @@ def test_find_missing_images_returns_absent_images(
         "docker.docker_compose_env.subprocess.run", side_effect=fake_inspect
     )
 
-    missing = env._find_missing_images()
+    missing = env._find_missing_images(
+        [
+            "services:\n"
+            "  db-db-test-env: {image: 'caddy:2'}\n"
+            "  cache-cache-test-env: {image: 'nginx:stable'}\n"
+        ]
+    )
 
-    assert missing == [("cache", "cache-cache-test-env", "redis:7")]
+    assert missing == [("cache", "cache-cache-test-env", "nginx:stable")]
 
 
 @pytest.mark.docker
@@ -1014,7 +1057,13 @@ def test_find_missing_images_deduplicates_shared_images(
         ),
     )
 
-    missing = env._find_missing_images()
+    missing = env._find_missing_images(
+        [
+            "services:\n"
+            "  svc1-svc1-test-env: {image: 'nginx:latest'}\n"
+            "  svc2-svc2-test-env: {image: 'nginx:latest'}\n"
+        ]
+    )
 
     assert missing == [("svc1", "svc1-svc1-test-env", "nginx:latest")]
     assert mock_run.call_count == 1
@@ -1030,7 +1079,14 @@ def test_start_impl_pulls_missing_images_with_progress_before_up(
         volumes=[],
         status=SimpleNamespace(
             rendered_config={
-                "ungated": "name: pull-env\nservices: {}\n",
+                "ungated": (
+                    "name: pull-env\nservices:\n"
+                    "  nginx-web-pull-env: {image: 'nginx:latest'}\n"
+                ),
+                "db-ready": (
+                    "name: pull-env\nservices:\n"
+                    "  gated-pull-env: {image: 'nginx:latest'}\n"
+                ),
             }
         ),
     )
@@ -1038,17 +1094,28 @@ def test_start_impl_pulls_missing_images_with_progress_before_up(
     env.services = [
         SimpleNamespace(
             svcCfg=SimpleNamespace(
+                tag="gated",
+                containers=[
+                    SimpleNamespace(
+                        image="${web_image}",
+                        run_container_name="gated-pull-env",
+                    )
+                ],
+            )
+        ),
+        SimpleNamespace(
+            svcCfg=SimpleNamespace(
                 tag="web",
                 containers=[
                     SimpleNamespace(
-                        image="nginx:latest",
+                        image="${web_image}",
                         run_container_name="nginx-web-pull-env",
                     )
                 ],
             )
         ),
     ]
-    mocker.patch(
+    inspect = mocker.patch(
         "docker.docker_compose_env.subprocess.run",
         return_value=subprocess.CompletedProcess(
             args=[], returncode=1, stdout="", stderr=""
@@ -1090,8 +1157,10 @@ def test_start_impl_pulls_missing_images_with_progress_before_up(
         ),
     )
 
-    env.start_impl(started_gate_keys=set(), probe_results=None)
+    assert env.start_impl(started_gate_keys=set()) == {"ungated"}
 
+    assert inspect.call_count == 1
+    assert inspect.call_args.args[0][-1] == "nginx:latest"
     assert len(seen_pull_state) == 1
     progress = seen_pull_state[0]["nginx:latest"]
     assert progress.service == "web"
@@ -1110,7 +1179,10 @@ def test_start_impl_clears_pull_state_on_pull_failure(
         volumes=[],
         status=SimpleNamespace(
             rendered_config={
-                "ungated": "name: pull-fail-env\nservices: {}\n",
+                "ungated": (
+                    "name: pull-fail-env\nservices:\n"
+                    "  nginx-web-pull-fail-env: {image: 'nginx:latest'}\n"
+                ),
             }
         ),
     )

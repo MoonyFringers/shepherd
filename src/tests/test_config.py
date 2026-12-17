@@ -7,18 +7,24 @@
 
 
 import os
+import subprocess
 from copy import deepcopy
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import mock_open
 
 import pytest
 import yaml
 from pytest_mock import MockerFixture
-from test_util import add_container_field_defaults, read_fixture
+from test_util import (
+    add_container_field_defaults,
+    read_fixture,
+)
 
 from config import (
     Config,
     ConfigMng,
+    EndpointCfg,
     EnvTemplateFragmentCfg,
     FragmentRefCfg,
     RemoteCfg,
@@ -268,6 +274,7 @@ service_templates:
         endpoints:
           - label: http
             url: "https://app-#{env.tag}.${domain}"
+            section: ingress
 """
     config = _load_config_with_yaml(
         mocker,
@@ -280,6 +287,7 @@ service_templates:
     endpoints = config.service_templates[0].containers[0].endpoints
     assert endpoints and len(endpoints) == 1
     assert endpoints[0].label == "http"
+    assert endpoints[0].section == "ingress"
     # #{env.tag} only resolves once this container is nested under a
     # real EnvironmentCfg (the ref map is env-scoped) -- unresolved
     # here is correct; ${domain} still resolves via user_values.
@@ -1232,10 +1240,12 @@ def test_store_config_with_real_files():
             expected.setdefault("remotes", None)
             for item in expected.get("env_templates", []):
                 item.setdefault("ready", None)
+                item.setdefault("startup_report", None)
                 item.setdefault("fragments", None)
                 item.setdefault("ingress", None)
             for item in expected.get("envs", []):
                 item.setdefault("ready", None)
+                item.setdefault("startup_report", None)
                 item.setdefault("tracking_remote", None)
                 item.setdefault("dehydrated", None)
                 item.setdefault("config", None)
@@ -1257,6 +1267,99 @@ def test_store_config_with_real_files():
         for file_path in (".shpd.yaml", ".shpd.conf"):
             if os.path.exists(file_path):
                 os.remove(file_path)
+
+
+@pytest.mark.cfg
+def test_sync_environment_keeps_live_report_values_resolved(
+    tmp_path: Path, mocker: MockerFixture
+):
+    values_file = tmp_path / ".shpd.conf"
+    values_file.write_text(
+        read_fixture("cfg", "values.conf").replace(
+            "${test_path}", str(tmp_path)
+        ),
+        encoding="utf-8",
+    )
+    config_file = tmp_path / ".shpd.yaml"
+    config_file.write_text(read_fixture("cfg", "shpd.yaml"), encoding="utf-8")
+    config_mng = ConfigMng(str(values_file))
+    config_mng.load()
+    env = config_mng.config.envs[0]
+    assert env.services
+    svc = env.services[0]
+    assert svc.containers
+    container = svc.containers[0]
+    svc.properties = {"cpuset": "0-3"}
+    env.config = {"report_port": "8080"}
+    container.cpuset = "#{svc.properties.cpuset}"
+    container.endpoints = [
+        EndpointCfg(label="HTTP", url="http://localhost:${report_port}")
+    ]
+    config_mng.config.set_resolved()
+    env_count = len(config_mng.config.envs)
+    redact = config_mng._redact_rendered_secrets
+
+    def observe_live_values(snapshot: dict[str, Any]) -> None:
+        assert container.cpuset == "0-3"
+        assert container.endpoints
+        assert container.endpoints[0].url == "http://localhost:8080"
+        redact(snapshot)
+
+    observer = mocker.patch.object(
+        config_mng, "_redact_rendered_secrets", side_effect=observe_live_values
+    )
+    config_mng.add_or_set_environment(env.tag, env)
+
+    observer.assert_called_once()
+    saved = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    assert len(saved["envs"]) == env_count
+    saved_container = saved["envs"][0]["services"][0]["containers"][0]
+    assert saved_container["cpuset"] == "#{svc.properties.cpuset}"
+    assert saved_container["endpoints"][0]["url"] == (
+        "http://localhost:${report_port}"
+    )
+
+
+@pytest.mark.cfg
+def test_store_config_omits_rendered_compose_secrets(tmp_path: Path):
+    """Redact secret environment values in persisted runtime Compose YAML."""
+    shpd_path = tmp_path / "shpd"
+    shpd_path.mkdir()
+    values_file = tmp_path / ".shpd.conf"
+    values = read_fixture("cfg", "values.conf")
+    values_file.write_text(
+        values.replace("${test_path}", str(shpd_path))
+        + "\napi_password=do-not-persist-this\n",
+        encoding="utf-8",
+    )
+    config_file = shpd_path / ".shpd.yaml"
+    config_file.write_text(read_fixture("cfg", "shpd.yaml"), encoding="utf-8")
+
+    config_mng = ConfigMng(str(values_file))
+    config = config_mng.load_config()
+    config.envs[0].status.rendered_config = {
+        "ungated": (
+            "services:\n  dashboard:\n    environment:\n"
+            "    - APP_ADMIN_PASSWORD=do-not-persist-this\n"
+            "    - APP_MODE=production\n"
+        )
+    }
+
+    config_mng.store_config(config)
+
+    content = config_file.read_text(encoding="utf-8")
+    assert "do-not-persist-this" not in content
+    saved = yaml.safe_load(content)
+    rendered = saved["envs"][0]["status"]["rendered_config"]["ungated"]
+    assert "APP_ADMIN_PASSWORD=REDACTED" in rendered
+    assert "APP_MODE=production" in rendered
+    assert config_file.stat().st_mode & 0o777 == 0o600
+    loaded = config_mng.load_config()
+    assert loaded.envs[0].status.rendered_config
+    assert (
+        "APP_ADMIN_PASSWORD=REDACTED"
+        in loaded.envs[0].status.rendered_config["ungated"]
+    )
 
 
 @pytest.mark.cfg
@@ -1572,10 +1675,12 @@ def test_store_config_with_refs_with_real_files():
             expected.setdefault("remotes", None)
             for item in expected.get("env_templates", []):
                 item.setdefault("ready", None)
+                item.setdefault("startup_report", None)
                 item.setdefault("fragments", None)
                 item.setdefault("ingress", None)
             for item in expected.get("envs", []):
                 item.setdefault("ready", None)
+                item.setdefault("startup_report", None)
                 item.setdefault("tracking_remote", None)
                 item.setdefault("dehydrated", None)
                 item.setdefault("config", None)
@@ -2328,11 +2433,66 @@ def test_parse_environment_template_no_ingress():
 
 
 @pytest.mark.cfg
+def test_parse_environment_template_startup_report():
+    from config.config import _parse_environment_template
+
+    tmpl = _parse_environment_template(
+        {
+            "tag": "full",
+            "factory": "docker-compose",
+            "startup_report": {
+                "mode": "detailed",
+                "services": ["db", "storage"],
+                "sections": ["resources", "endpoints", "ingress"],
+            },
+        }
+    )
+
+    assert tmpl.startup_report is not None
+    assert tmpl.startup_report.mode == "detailed"
+    assert tmpl.startup_report.services == ["db", "storage"]
+    assert tmpl.startup_report.sections == [
+        "resources",
+        "endpoints",
+        "ingress",
+    ]
+
+
+@pytest.mark.cfg
+@pytest.mark.parametrize(
+    "startup_report",
+    [
+        {"mode": "verbose"},
+        {"services": "db"},
+        {"sections": ["ports"]},
+    ],
+)
+def test_parse_environment_template_rejects_invalid_startup_report(
+    startup_report: dict[str, Any],
+):
+    from config.config import _parse_environment_template
+
+    with pytest.raises(ValueError, match="Startup report"):
+        _parse_environment_template(
+            {
+                "tag": "full",
+                "factory": "docker-compose",
+                "startup_report": startup_report,
+            }
+        )
+
+
+@pytest.mark.cfg
 def test_env_cfg_from_tag_copies_template_ingress(mocker: MockerFixture):
     """`env add` must carry a template's `ingress:` block onto the
     realized environment -- otherwise a plugin-declared template's ingress
     config silently disappears the moment a user instantiates it."""
-    from config.config import ConfigMng, EnvironmentTemplateCfg, IngressCfg
+    from config.config import (
+        ConfigMng,
+        EnvironmentTemplateCfg,
+        IngressCfg,
+        StartupReportCfg,
+    )
 
     cMng = ConfigMng.__new__(ConfigMng)
     mocker.patch.object(
@@ -2347,12 +2507,20 @@ def test_env_cfg_from_tag_copies_template_ingress(mocker: MockerFixture):
         networks=None,
         volumes=None,
         ingress=IngressCfg(domain="sslip.io"),
+        startup_report=StartupReportCfg(
+            mode="detailed",
+            services=["db"],
+            sections=["endpoints"],
+        ),
     )
 
     env = cMng.env_cfg_from_tag(tmpl, "my-env")
 
     assert env.ingress is not None
     assert env.ingress.domain == "sslip.io"
+    assert env.startup_report is not None
+    assert env.startup_report.mode == "detailed"
+    assert env.startup_report.services == ["db"]
 
 
 @pytest.mark.docker
@@ -2551,6 +2719,106 @@ def test_render_container_no_deploy_block_without_resource_limits():
     assert "network_mode" not in rendered
     assert "user" not in rendered
     assert "group_add" not in rendered
+    assert "init" not in rendered
+    assert "privileged" not in rendered
+    assert "cap_add" not in rendered
+
+
+@pytest.mark.cfg
+def test_parse_container_init_privileged_cap_add():
+    """YAML booleans for `init`/`privileged` normalize to the boolify
+    string form; `cap_add` parses as a list."""
+    from config.config import _parse_container
+
+    cnt = _parse_container(
+        {
+            "tag": "worker",
+            "init": True,
+            "privileged": False,
+            "cap_add": ["SYS_RESOURCE"],
+        }
+    )
+
+    assert cnt.init == "true"
+    assert cnt.is_init() is True
+    assert cnt.privileged == "false"
+    assert cnt.is_privileged() is False
+    assert cnt.cap_add == ["SYS_RESOURCE"]
+
+
+@pytest.mark.cfg
+def test_render_container_init_privileged_cap_add():
+    from config.config import ContainerCfg
+    from docker.docker_compose_util import render_container
+
+    cnt = ContainerCfg(
+        tag="worker",
+        image="worker:latest",
+        init="true",
+        privileged="true",
+        cap_add=["DAC_READ_SEARCH", "SYS_RESOURCE"],
+    )
+
+    rendered = render_container(cnt, labels=None)
+
+    assert rendered["init"] is True
+    assert rendered["privileged"] is True
+    assert rendered["cap_add"] == ["DAC_READ_SEARCH", "SYS_RESOURCE"]
+
+
+@pytest.mark.cfg
+def test_render_container_run_environment_overrides_declared_by_key():
+    """Computed `run_environment` entries replace a declared entry with
+    the same key in place and append new keys; never persisted."""
+    from config.config import ContainerCfg, cfg_asdict
+    from docker.docker_compose_util import render_container
+
+    cnt = ContainerCfg(
+        tag="app",
+        image="app:latest",
+        environment=["A=1", "PROPS={}", "B=2"],
+        run_environment=['PROPS={"services":[]}', "C=3"],
+    )
+
+    rendered = render_container(cnt, labels=None)
+
+    assert rendered["environment"] == [
+        "A=1",
+        'PROPS={"services":[]}',
+        "B=2",
+        "C=3",
+    ]
+    assert "run_environment" not in cast(dict[str, Any], cfg_asdict(cnt))
+
+
+@pytest.mark.cfg
+def test_compose_project_name_normalizes_env_tag():
+    """Keep valid names and distinguish tags that normalize alike."""
+    from docker.docker_compose_util import compose_project_name
+
+    assert compose_project_name("Sample-Env").startswith("sample-env-")
+    assert compose_project_name("my.env v2").startswith("my-env-v2-")
+    assert compose_project_name("-Env").startswith("env-")
+    assert compose_project_name("test-1") == "test-1"
+    assert compose_project_name("Demo") != compose_project_name("demo")
+    assert compose_project_name("Demo") == compose_project_name("Demo")
+
+
+@pytest.mark.cfg
+def test_run_compose_passes_normalized_project_name(mocker: MockerFixture):
+    from docker.docker_compose_util import compose_project_name, run_compose
+
+    mock_run = mocker.patch(
+        "docker.docker_compose_util.subprocess.run",
+        return_value=subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="", stderr=""
+        ),
+    )
+
+    run_compose("services: {}\n", "ps", project_name="Sample-Env")
+
+    cmd = mock_run.call_args.args[0]
+    assert cmd[cmd.index("-p") + 1] == compose_project_name("Sample-Env")
 
 
 # ---------------------------------------------------------------------------
@@ -2631,6 +2899,148 @@ def test_namespace_service_template_ref_preserves_optional():
 
     assert namespaced.is_optional() is True
     assert namespaced.template == "my-plugin/crawler"
+
+
+@pytest.mark.cfg
+def test_parse_service_template_ref_properties_and_start():
+    """A ref's per-instance `properties` (stringified) and `start` parse."""
+    from config.config import _parse_service_template_ref
+
+    ref = _parse_service_template_ref(
+        {
+            "template": "app",
+            "tag": "storage-2",
+            "properties": {"http_port": 9080, "cpuset": "0-3"},
+            "start": {"when_probes": ["db-ready", "worker-ready"]},
+        }
+    )
+
+    assert ref.properties == {"http_port": "9080", "cpuset": "0-3"}
+    assert ref.start is not None
+    assert ref.start.when_probes == ["db-ready", "worker-ready"]
+
+
+@pytest.mark.cfg
+def test_env_cfg_from_tag_applies_ref_overrides(mocker: MockerFixture):
+    """Two refs to the same template yield distinct per-instance services:
+    ref `properties` merge over the template's own, ref `start` replaces
+    the template's gating, and `#{svc.properties.*}` resolves per instance.
+    """
+    from config.config import (
+        ContainerCfg,
+        EnvironmentTemplateCfg,
+        ServiceTemplateCfg,
+        StartCfg,
+    )
+
+    cMng = _load_config_manager(mocker)
+    template = ServiceTemplateCfg(
+        tag="app",
+        factory="docker",
+        properties={"http_port": "8080", "lanes": "LIGHT"},
+        containers=[
+            ContainerCfg(
+                tag="app",
+                image="app:latest",
+                ports=["#{svc.properties.http_port}:8080"],
+            )
+        ],
+        start=StartCfg(when_probes=["db-ready"]),
+    )
+    mocker.patch.object(cMng, "get_service_template", return_value=template)
+
+    tmpl = EnvironmentTemplateCfg(
+        tag="demo",
+        factory="docker-compose",
+        service_templates=[
+            ServiceTemplateRefCfg(template="app", tag="one"),
+            ServiceTemplateRefCfg(
+                template="app",
+                tag="two",
+                properties={"http_port": "9080"},
+                start=StartCfg(when_probes=["db-ready", "worker-ready"]),
+            ),
+        ],
+        probes=[],
+        networks=[],
+        volumes=[],
+    )
+
+    env = cMng.env_cfg_from_tag(tmpl, "test-env")
+    env.set_resolved()
+
+    assert env.services is not None
+    one, two = env.services
+    assert one.properties == {"http_port": "8080", "lanes": "LIGHT"}
+    assert two.properties == {"http_port": "9080", "lanes": "LIGHT"}
+    assert one.start is not None and one.start.when_probes == ["db-ready"]
+    assert two.start is not None
+    assert two.start.when_probes == ["db-ready", "worker-ready"]
+    assert one.containers is not None and two.containers is not None
+    assert one.containers[0].ports == ["8080:8080"]
+    assert two.containers[0].ports == ["9080:8080"]
+    # The shared template itself is never mutated by an override.
+    assert template.properties == {"http_port": "8080", "lanes": "LIGHT"}
+
+
+@pytest.mark.cfg
+def test_find_service_template_ref_matches_tag_and_template(
+    mocker: MockerFixture,
+):
+    """`svc add` of an opted-in optional ref finds that ref (and so its
+    overrides) by tag and canonical template id."""
+    from config.config import EnvironmentTemplateCfg
+
+    cMng = _load_config_manager(mocker)
+    ref = ServiceTemplateRefCfg(
+        template="my-plugin/hermes",
+        tag="hermes",
+        optional="true",
+        properties={"http_port": "3001"},
+    )
+    env_tmpl = EnvironmentTemplateCfg(
+        tag="demo",
+        factory="docker-compose",
+        service_templates=[ref],
+        probes=[],
+        networks=[],
+        volumes=[],
+    )
+    mocker.patch.object(cMng, "get_environment_template", return_value=env_tmpl)
+
+    assert (
+        cMng.find_service_template_ref("demo", "my-plugin/hermes", "hermes")
+        is ref
+    )
+    assert (
+        cMng.find_service_template_ref("demo", "my-plugin/hermes", "other")
+        is None
+    )
+    assert cMng.find_service_template_ref("demo", "hermes", "hermes") is None
+
+
+@pytest.mark.cfg
+def test_namespace_service_template_ref_preserves_overrides():
+    """Plugin-declared refs keep per-instance overrides after
+    canonicalization."""
+    from config.config import StartCfg
+    from plugin.runtime import PluginRuntimeMng
+
+    ref = ServiceTemplateRefCfg(
+        template="app",
+        tag="storage",
+        properties={"http_port": "8080"},
+        start=StartCfg(when_probes=["db-ready"]),
+    )
+
+    namespaced = PluginRuntimeMng._namespace_service_template_ref(
+        None, "my-plugin", ref, {"app"}
+    )
+
+    assert namespaced.template == "my-plugin/app"
+    assert namespaced.properties == {"http_port": "8080"}
+    assert namespaced.start is not None
+    assert namespaced.start.when_probes == ["db-ready"]
 
 
 # ---------------------------------------------------------------------------
@@ -2777,3 +3187,88 @@ def test_add_remote_rejects_duplicate_name(mocker: MockerFixture):
     duplicate = RemoteCfg(name="prod-backup", type="ftp")
     with pytest.raises(ValueError, match="prod-backup"):
         cMng.add_remote(duplicate)
+
+
+@pytest.mark.cfg
+def test_render_container_drops_empty_list_entries():
+    """Entries resolving to an empty string (an unset optional
+    per-instance property) are dropped instead of rendered as `""`."""
+    from config.config import ContainerCfg
+    from docker.docker_compose_util import render_container
+
+    cnt = ContainerCfg(
+        tag="app",
+        image="app:latest",
+        ports=["8080:8080", "", " "],
+        volumes=["", "/data:/data"],
+        environment=["A=1", ""],
+        extra_hosts=[""],
+        cap_add=[""],
+        group_add=[""],
+    )
+
+    rendered = render_container(cnt, labels=None)
+
+    assert rendered["ports"] == ["8080:8080"]
+    assert rendered["volumes"] == ["/data:/data"]
+    assert rendered["environment"] == ["A=1"]
+    assert "extra_hosts" not in rendered
+    assert "cap_add" not in rendered
+    assert "group_add" not in rendered
+
+
+@pytest.mark.cfg
+def test_resolver_resolves_strings_in_nested_plain_containers():
+    """`${VAR}` inside a list of dicts (a network's `ipam.config`) is
+    resolved, not only one level deep."""
+    from config.config import NetworkCfg
+
+    net = NetworkCfg(
+        tag="private",
+        ipam={
+            "config": [
+                {
+                    "subnet": "${subnet}",
+                    "ip_range": "${ip}/32",
+                    "aux": [["${ip}"]],
+                }
+            ]
+        },
+    )
+    net.set_resolver({"subnet": "10.42.2.0/24", "ip": "10.42.2.2"})
+
+    assert net.ipam == {
+        "config": [
+            {
+                "subnet": "10.42.2.0/24",
+                "ip_range": "10.42.2.2/32",
+                "aux": [["10.42.2.2"]],
+            }
+        ]
+    }
+
+
+@pytest.mark.cfg
+def test_render_container_network_aliases():
+    """Aliases apply on every declared network, or `default`."""
+    from config.config import ContainerCfg
+    from docker.docker_compose_util import render_container
+
+    on_default = render_container(
+        ContainerCfg(tag="pg", network_aliases=["db", ""]), labels=None
+    )
+    on_declared = render_container(
+        ContainerCfg(tag="pg", networks=["a", "b"], network_aliases=["db"]),
+        labels=None,
+    )
+
+    assert on_default["networks"] == {"default": {"aliases": ["db"]}}
+    assert on_declared["networks"] == {
+        "a": {"aliases": ["db"]},
+        "b": {"aliases": ["db"]},
+    }
+    with pytest.raises(ValueError, match="network_aliases"):
+        render_container(
+            ContainerCfg(tag="pg", network_mode="host", network_aliases=["db"]),
+            labels=None,
+        )

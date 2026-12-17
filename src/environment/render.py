@@ -7,7 +7,17 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional, Protocol, Sequence, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Iterable,
+    Iterator,
+    Optional,
+    Protocol,
+    Sequence,
+    TypeAlias,
+    cast,
+)
 
 import yaml
 from rich import box
@@ -17,11 +27,14 @@ from rich.panel import Panel
 from rich.text import Text
 from rich.tree import Tree
 
+from config import EndpointCfg
 from util import Util
 
 # Import only for static analysis to avoid a runtime cycle with environment.py.
 if TYPE_CHECKING:
     from .environment import Environment
+
+EndpointsStatus: TypeAlias = dict[str, list[EndpointCfg]]
 
 
 def format_service_gate_glyphs(
@@ -79,7 +92,7 @@ def format_service_gate_details(
 
 
 def collect_env_status(
-    env: Any,
+    env: Environment,
     *,
     details_enabled: bool,
     gate_status: Optional[dict[str, Optional[bool]]] = None,
@@ -89,7 +102,7 @@ def collect_env_status(
     bool,
     bool,
     bool,
-    dict[str, list[tuple[str, str]]],
+    EndpointsStatus,
 ]:
     """
     Build grouped status rows used by table renderers and wait loops.
@@ -99,11 +112,8 @@ def collect_env_status(
     - all_running: every discovered container is running
     - any_running: at least one discovered container is running
     - has_containers: at least one container exists in config
-    - endpoints: (label, url) pairs keyed by service tag, collected only
-      from currently-running containers that declare `endpoints:`
-      (`ContainerCfg.endpoints`) -- a stopped container's endpoints
-      aren't reachable, so aren't shown, matching sctl's own
-      `hlp_get_service_is_running` guard around its endpoint table.
+    - endpoints: runtime overrides or declared endpoints keyed by running
+      service tag, shared by live status and persistent reports
     """
     env_status = env.status()
     services = env.get_services()
@@ -112,14 +122,15 @@ def collect_env_status(
     }
 
     grouped: dict[str, list[list[str]]] = {}
-    endpoints: dict[str, list[tuple[str, str]]] = {}
+    endpoints: EndpointsStatus = {}
+    running_services: set[str] = set()
     all_running = True
     any_running = False
     has_containers = False
 
     for svc in services:
         rows: list[list[str]] = []
-        service_endpoints: list[tuple[str, str]] = []
+        service_endpoints: list[EndpointCfg] = []
         service_gates = ""
         service_gate_details = ""
         if include_gates:
@@ -141,11 +152,13 @@ def collect_env_status(
 
             if state == "running":
                 any_running = True
+                running_services.add(svc.svcCfg.tag)
                 state_colored = "[bold green]running[/bold green]"
-                for endpoint in cast(list[Any], container.endpoints) or []:
-                    service_endpoints.append(
-                        (cast(str, endpoint.label), cast(str, endpoint.url))
-                    )
+                service_endpoints.extend(
+                    endpoint
+                    for endpoint in container.endpoints or []
+                    if endpoint.section != "ingress" or env.envCfg.ingress
+                )
             elif state == "stopped":
                 state_colored = "[dim]stopped[/dim]"
             else:
@@ -167,6 +180,13 @@ def collect_env_status(
 
     if not has_containers:
         all_running = False
+    if running_services:
+        overrides = env.get_report_endpoints(running_services)
+        endpoints.update(
+            (tag, entries)
+            for tag, entries in overrides.items()
+            if tag in running_services
+        )
 
     return grouped, all_running, any_running, has_containers, endpoints
 
@@ -373,6 +393,17 @@ def build_env_status_summary(
     return summary
 
 
+def _unique_ingress(
+    endpoints: Iterable[EndpointCfg], seen: set[str]
+) -> Iterator[EndpointCfg]:
+    for endpoint in endpoints:
+        if endpoint.section == "ingress":
+            if endpoint.url in seen:
+                continue
+            seen.add(endpoint.url)
+        yield endpoint
+
+
 def build_env_status_tree(
     env_tag: str,
     grouped: dict[str, list[list[str]]],
@@ -387,7 +418,7 @@ def build_env_status_tree(
     flashing_containers: Optional[set[str]] = None,
     flashing_probes: Optional[set[tuple[str, str]]] = None,
     flashing_summary_keys: Optional[set[str]] = None,
-    endpoints: Optional[dict[str, list[tuple[str, str]]]] = None,
+    endpoints: Optional[EndpointsStatus] = None,
 ) -> Any:
     """Render the environment status as a tree with optional side panels."""
     title = f"[bold white]{env_tag}[/bold white]"
@@ -398,6 +429,7 @@ def build_env_status_tree(
     flashing_container_keys = flashing_containers or set()
     flashing_probe_keys = flashing_probes or set()
     tree = Tree(title, guide_style="dim")
+    seen_ingress: set[str] = set()
 
     for service, items in grouped.items():
         service_node = tree.add(f"[bold cyan]{service}[/bold cyan]")
@@ -434,19 +466,22 @@ def build_env_status_tree(
             )
             service_node.add(f"[white]{container}[/white]: {rendered_state}")
 
-        service_endpoints = (endpoints or {}).get(service)
+        service_endpoints = list(
+            _unique_ingress((endpoints or {}).get(service, []), seen_ingress)
+        )
         if service_endpoints:
             endpoints_node = service_node.add(
                 "[bold green]endpoints[/bold green]"
             )
-            for label, url in service_endpoints:
+            for endpoint in service_endpoints:
                 # label/url come from plugin/user template config, not
                 # shepherd's own control -- a URL containing "[" (e.g. an
                 # IPv6 literal, "http://[::1]:8080/") would otherwise be
                 # parsed as Rich markup, corrupting the render or raising
                 # MarkupError and killing the whole `env status` output.
                 endpoints_node.add(
-                    f"[white]{escape(label)}[/white]: {escape(url)}"
+                    f"[white]{escape(endpoint.label)}[/white]: "
+                    f"{escape(endpoint.url)}"
                 )
 
     panels: list[Any] = []
@@ -462,6 +497,148 @@ def build_env_status_tree(
         extras=panels,
         flashing_summary_keys=flashing_summary_keys,
     )
+
+
+def build_startup_report(
+    env: Environment,
+    grouped: dict[str, list[list[str]]],
+    endpoints: EndpointsStatus,
+    *,
+    mode: str,
+    elapsed_seconds: Optional[float],
+    services: Optional[list[str]] = None,
+    sections: Optional[list[str]] = None,
+) -> Any:
+    """Build the persistent summary or detailed report after startup."""
+    total = sum(len(rows) for rows in grouped.values())
+    running = sum(
+        1
+        for rows in grouped.values()
+        for row in rows
+        if Text.from_markup(row[2]).plain == "running"
+    )
+    if mode == "summary":
+        if elapsed_seconds is None:
+            return Text(
+                f"{env.envCfg.tag} status "
+                f"({running}/{total} containers running)"
+            )
+        return Text(
+            f"{env.envCfg.tag} ready in {elapsed_seconds:.1f}s "
+            f"({running}/{total} containers running)"
+        )
+
+    selected = set(services) if services is not None else None
+    requested_sections = (
+        set(sections)
+        if sections is not None
+        else {"resources", "endpoints", "ingress"}
+    )
+    if elapsed_seconds is None:
+        title = (
+            f"[green]Status[/green] "
+            f"[dim]({running}/{total} containers running)[/dim]"
+        )
+    else:
+        title = (
+            f"[green]Startup completed in {elapsed_seconds:.1f}s.[/green] "
+            f"[dim]({running}/{total} containers running)[/dim]"
+        )
+    tree = Tree(title, guide_style="dim")
+    header = Text()
+    header.append("Environment\n", style="bold")
+    header.append("-----------\n")
+    header.append(env.envCfg.tag, style="bold blue")
+    header.append("\n\n")
+    found_services: set[str] = set()
+    seen_ingress_urls: set[str] = set()
+    service_configs = list(env.get_services())
+    if services is not None:
+        service_order = {tag: index for index, tag in enumerate(services)}
+        service_configs.sort(
+            key=lambda svc: service_order.get(
+                svc.svcCfg.tag, len(service_order)
+            )
+        )
+    for svc in service_configs:
+        service_tag = svc.svcCfg.tag
+        if selected is not None and service_tag not in selected:
+            continue
+        rows = grouped.get(service_tag)
+        if not rows:
+            continue
+        found_services.add(service_tag)
+        is_running = all(
+            Text.from_markup(row[2]).plain == "running" for row in rows
+        )
+        if is_running:
+            state_label = "[green]Running[/green]"
+        elif all(Text.from_markup(row[2]).plain == "stopped" for row in rows):
+            state_label = "[dim]Stopped[/dim]"
+        else:
+            state_label = "[yellow]Partial[/yellow]"
+        service_node = tree.add(
+            f"[bold cyan]{escape(service_tag)}[/bold cyan] " f"{state_label}"
+        )
+        containers = svc.svcCfg.containers or []
+
+        if "resources" in requested_sections:
+            for index, container in enumerate(containers):
+                if index >= len(rows):
+                    break
+                resources = [
+                    f"{label} {value}"
+                    for label, value in (
+                        ("cpuset", container.cpuset),
+                        ("cpus", container.cpus),
+                        ("memory", container.memory),
+                    )
+                    if value
+                ]
+                if resources:
+                    service_node.add(
+                        f"[white]{escape(container.tag)}[/white]: "
+                        f"{escape(', '.join(resources))}"
+                    )
+
+        endpoint_groups: dict[str, list[tuple[str, str]]] = {
+            "endpoints": [],
+            "ingress": [],
+        }
+        for endpoint in _unique_ingress(
+            (
+                endpoint
+                for endpoint in endpoints.get(service_tag, [])
+                if endpoint.section in requested_sections
+            ),
+            seen_ingress_urls,
+        ):
+            endpoint_groups[endpoint.section].append(
+                (endpoint.label, endpoint.url)
+            )
+
+        for section, title in (
+            ("endpoints", "Endpoints"),
+            ("ingress", "Ingress"),
+        ):
+            entries = endpoint_groups[section]
+            if entries:
+                endpoint_node = service_node.add(
+                    f"[bold green]{title}[/bold green]"
+                )
+                for label, url in entries:
+                    endpoint_node.add(
+                        f"[white]{escape(label)}[/white]: {escape(url)}"
+                    )
+
+    if selected is not None:
+        missing = sorted(selected - found_services)
+        if missing:
+            tree.add(
+                "[yellow]Configured report services not found: "
+                f"{escape(', '.join(missing))}[/yellow]"
+            )
+    return Group(header, tree)
 
 
 class ProbeRunResultLike(Protocol):

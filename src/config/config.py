@@ -60,7 +60,9 @@ def bool_to_str(val: bool) -> str:
     return "true" if val else "false"
 
 
-def cfg_asdict(obj: Any) -> dict[str, Any] | list[Any] | Any:
+def cfg_asdict(
+    obj: Any, *, raw: bool = False
+) -> dict[str, Any] | list[Any] | Any:
     """
     Recursively convert a dataclass (including Resolvable objects) into a
     plain Python structure of dicts, lists, and primitives, with special
@@ -77,6 +79,7 @@ def cfg_asdict(obj: Any) -> dict[str, Any] | list[Any] | Any:
     Args:
         obj: The object to convert. May be a dataclass instance, list,
              dictionary, or primitive value.
+        raw: Read fields without resolving placeholders.
 
     Returns:
         A representation of the input object where all dataclasses are replaced
@@ -101,9 +104,13 @@ def cfg_asdict(obj: Any) -> dict[str, Any] | list[Any] | Any:
     if is_dataclass(obj):
         result: dict[str, Any] = {}
         for f in fields(obj):
-            val = getattr(obj, f.name)
             if f.metadata.get("transient"):
                 continue
+            val = (
+                object.__getattribute__(obj, f.name)
+                if raw
+                else getattr(obj, f.name)
+            )
             if f.metadata.get("boolify") and isinstance(val, str):
                 if val.lower() == "true":
                     result[f.name] = True
@@ -113,12 +120,15 @@ def cfg_asdict(obj: Any) -> dict[str, Any] | list[Any] | Any:
                     # keep original string
                     result[f.name] = val
             else:
-                result[f.name] = cfg_asdict(val)
+                result[f.name] = cfg_asdict(val, raw=raw)
         return result
     elif isinstance(obj, list):
-        return [cfg_asdict(v) for v in cast(list[Any], obj)]
+        return [cfg_asdict(v, raw=raw) for v in cast(list[Any], obj)]
     elif isinstance(obj, dict):
-        return {k: cfg_asdict(v) for k, v in cast(dict[str, Any], obj).items()}
+        return {
+            k: cfg_asdict(v, raw=raw)
+            for k, v in cast(dict[str, Any], obj).items()
+        }
     else:
         return obj
 
@@ -340,6 +350,20 @@ class Resolvable:
             return os.path.expanduser(value)
         return value
 
+    def _resolve_nested(self, val: Any) -> Any:
+        """Resolve strings inside plain lists/dicts at any depth. Dict keys
+        are assumed to be literal strings, not placeholders."""
+        if isinstance(val, str):
+            return self._resolve_str(val)
+        if isinstance(val, list):
+            return [self._resolve_nested(v) for v in cast(list[Any], val)]
+        if isinstance(val, dict):
+            return {
+                k: self._resolve_nested(v)
+                for k, v in cast(dict[str, Any], val).items()
+            }
+        return val
+
     def __getattribute__(self, name: str) -> Any:
         """
         Lazily resolve placeholders/references when resolution mode is enabled.
@@ -369,44 +393,11 @@ class Resolvable:
         elif is_dataclass(val) and isinstance(val, Resolvable):
             return val
 
-        # resolve lists
-        elif isinstance(val, list):
-            resultList: list[Any] = []
-            for v in cast(list[Any], val):
-                if isinstance(v, str):
-                    resultList.append(self._resolve_str(v))
-                elif is_dataclass(v) and isinstance(v, Resolvable):
-                    resultList.append(v)
-                else:
-                    resultList.append(v)
-            return resultList
-
-        # resolve dicts
-        elif isinstance(val, dict):
-            resultDict: dict[str, Any] = {}
-            for k, v in cast(dict[str, Any], val).items():
-                # keys are assumed to be strings and not placeholders
-                if isinstance(v, str):
-                    resultDict[k] = self._resolve_str(v)
-                elif is_dataclass(v) and isinstance(v, Resolvable):
-                    resultDict[k] = v
-                elif isinstance(v, list):
-                    # resolve strings and dataclasses
-                    # inside lists in dict values
-                    lst: list[Any] = []
-                    for item in cast(list[Any], v):
-                        if isinstance(item, str):
-                            lst.append(self._resolve_str(item))
-                        elif is_dataclass(item) and isinstance(
-                            item, Resolvable
-                        ):
-                            lst.append(item)
-                        else:
-                            lst.append(item)
-                    resultDict[k] = lst
-                else:
-                    resultDict[k] = v
-            return resultDict
+        # resolve lists/dicts, recursing into plain nested containers (e.g.
+        # a network's `ipam.config` list of dicts); nested Resolvable
+        # dataclasses resolve themselves on access.
+        elif isinstance(val, (list, dict)):
+            return self._resolve_nested(val)
 
         return val
 
@@ -430,8 +421,8 @@ class EntityStatus(Resolvable):
     - `rendered_config`:
       The rendered, engine-specific configuration (e.g. Docker Compose)
       associated with the entity. This field is populated during `start`
-      and cleared on `stop`. The rendered configuration reflects the
-      configuration selected by the first successful probe.
+      and cleared on `stop`. Secret environment variables are redacted
+      when this runtime cache is persisted.
     """
 
     active: bool = False
@@ -465,11 +456,20 @@ class NetworkCfg(Resolvable):
     driver: Optional[str] = None  # bridge / overlay
     attachable: Optional[str] = field(default=None, metadata={"boolify": True})
     enable_ipv6: Optional[str] = field(default=None, metadata={"boolify": True})
+    # Compose `internal:` -- an isolated network with no external
+    # connectivity (e.g. an internal service reachable only by the
+    # host's own Docker daemon).
+    internal: Optional[str] = field(default=None, metadata={"boolify": True})
     driver_opts: Optional[dict[str, str]] = None
     ipam: Optional[dict[str, Any]] = None  # full IPAM config
 
     def is_external(self) -> bool:
         return str_to_bool(self.external)
+
+    def is_internal(self) -> bool:
+        return str_to_bool(
+            self.internal if self.internal is not None else "false"
+        )
 
     def is_attachable(self) -> bool:
         return str_to_bool(
@@ -513,6 +513,10 @@ class BuildCfg(Resolvable):
     # dynamic ref (e.g. `#{host.uid}`) -- no separate static/dynamic
     # mechanism needed.
     args: Optional[list[str]] = None
+    # BuildKit `docker build --ssh` entries (e.g. `default`, or
+    # `id=/path/to/key`) for Dockerfiles that fetch private dependencies
+    # via `RUN --mount=type=ssh`.
+    ssh: Optional[list[str]] = None
 
 
 @dataclass
@@ -553,14 +557,13 @@ class EndpointCfg(Resolvable):
     running -- a label and a `${VAR}`/`#{ref}`-resolvable URL, rendered
     by `environment/render.py`'s `build_env_status_tree` under that
     service in both `env status` and `env up`'s completion display
-    (they share one render pipeline). Purely declarative: covers a
-    templated URL string, not a dynamically-detected one (e.g. a
-    runtime-assigned port) -- add a plugin-side hook later if that's
-    ever needed.
+    (they share one render pipeline). Environment backends can override
+    these declarations with runtime endpoints in detailed reports.
     """
 
     label: str
     url: str
+    section: str = "endpoints"
 
 
 @dataclass
@@ -577,11 +580,20 @@ class ContainerCfg(Resolvable):
     )
     workdir: Optional[str] = None
     command: Optional[list[str]] = None
+    # Compose `init:` -- run an init process (tini) as PID 1 to forward
+    # signals and reap zombies.
+    init: Optional[str] = field(default=None, metadata={"boolify": True})
+    privileged: Optional[str] = field(default=None, metadata={"boolify": True})
+    cap_add: Optional[list[str]] = None
     volumes: Optional[list[str]] = None
     environment: Optional[list[str]] = None
     ports: Optional[list[str]] = None
     networks: Optional[list[str]] = None
     network_mode: Optional[str] = None
+    # Extra DNS names for this container on each of its networks
+    # (`default` when `networks` is unset) -- e.g. a stable short name a
+    # consumer hardcodes.
+    network_aliases: Optional[list[str]] = None
     extra_hosts: Optional[list[str]] = None
     user: Optional[str] = None
     group_add: Optional[list[str]] = None
@@ -618,9 +630,22 @@ class ContainerCfg(Resolvable):
     run_volumes: Optional[list[str]] = field(
         default=None, metadata={"transient": True}
     )
+    # Render-time-computed `"KEY=VALUE"` environment entries (e.g. a
+    # plugin-derived value describing sibling services), merged over the
+    # declared `environment` by key. Transient for the same reason as
+    # `run_labels`: recomputed on every render, never persisted.
+    run_environment: Optional[list[str]] = field(
+        default=None, metadata={"transient": True}
+    )
 
     def is_ingress(self) -> bool:
         return self.ingress is not None and str_to_bool(self.ingress)
+
+    def is_init(self) -> bool:
+        return self.init is not None and str_to_bool(self.init)
+
+    def is_privileged(self) -> bool:
+        return self.privileged is not None and str_to_bool(self.privileged)
 
 
 @dataclass
@@ -663,6 +688,15 @@ class ReadyCfg(Resolvable):
 
 
 @dataclass
+class StartupReportCfg(Resolvable):
+    """Controls the persistent report printed after a successful start."""
+
+    mode: str = "summary"
+    services: Optional[list[str]] = None
+    sections: Optional[list[str]] = None
+
+
+@dataclass
 class ServiceTemplateCfg(Resolvable):
     """
     Represents a service template configuration.
@@ -685,11 +719,20 @@ class ServiceTemplateRefCfg(Resolvable):
     `env add` excludes it by default (the docker-compose `profiles:`
     equivalent). Bring it in explicitly afterwards with
     `svc add <template> <tag>` against the checked-out environment.
+
+    `properties` and `start` are per-instance overrides, letting one
+    template back several differently-configured instances in the same
+    environment: `properties` is merged key-by-key over the template's own
+    `properties` (reference values from containers with
+    `#{svc.properties.<key>}`), and `start`, when set, replaces the
+    template's `start` gating entirely.
     """
 
     template: str
     tag: str
     optional: str = field(default="false", metadata={"boolify": True})
+    properties: Optional[dict[str, str]] = None
+    start: Optional[StartCfg] = None
 
     def is_optional(self) -> bool:
         return str_to_bool(self.optional)
@@ -834,6 +877,7 @@ class EnvironmentTemplateCfg(Resolvable):
     networks: Optional[list[NetworkCfg]]
     volumes: Optional[list[VolumeCfg]]
     ready: Optional[ReadyCfg] = None
+    startup_report: Optional[StartupReportCfg] = None
     fragments: Optional[list[FragmentRefCfg]] = None
     # Templates carry ingress config too, not just realized environments --
     # `env_cfg_from_tag` copies this onto the `EnvironmentCfg` it builds, so
@@ -856,6 +900,7 @@ class EnvironmentCfg(Resolvable):
     networks: Optional[list[NetworkCfg]]
     volumes: Optional[list[VolumeCfg]]
     ready: Optional[ReadyCfg] = None
+    startup_report: Optional[StartupReportCfg] = None
     tracking_remote: Optional[str] = None
     dehydrated: Optional[bool] = None
     status: EntityStatus = field(default_factory=EntityStatus)
@@ -1116,6 +1161,7 @@ def _parse_build(item: Any) -> BuildCfg:
         context_path=item.get("context_path"),
         dockerfile_path=item.get("dockerfile_path"),
         args=item.get("args"),
+        ssh=item.get("ssh"),
     )
 
 
@@ -1140,6 +1186,41 @@ def _parse_ready(item: Any) -> ReadyCfg:
     )
 
 
+def _parse_startup_report(item: Any) -> StartupReportCfg:
+    if not isinstance(item, dict):
+        raise ValueError("Startup report must be a mapping.")
+    item = cast(dict[str, Any], item)
+    mode = cast(str, item.get("mode", "summary"))
+    if mode not in ("none", "summary", "detailed"):
+        raise ValueError(
+            "Startup report mode must be 'none', 'summary', or 'detailed'."
+        )
+    services_value: Any = item.get("services")
+    if services_value is not None and (
+        not isinstance(services_value, list)
+        or not all(
+            isinstance(service, str)
+            for service in cast(list[Any], services_value)
+        )
+    ):
+        raise ValueError("Startup report services must be a list of strings.")
+    sections_value: Any = item.get("sections")
+    if sections_value is not None:
+        if not isinstance(sections_value, list) or not all(
+            section in ("resources", "endpoints", "ingress")
+            for section in cast(list[Any], sections_value)
+        ):
+            raise ValueError(
+                "Startup report sections may contain only resources, "
+                "endpoints, or ingress."
+            )
+    return StartupReportCfg(
+        mode=mode,
+        services=cast(Optional[list[str]], services_value),
+        sections=cast(Optional[list[str]], sections_value),
+    )
+
+
 def _parse_healthcheck(item: Any) -> HealthcheckCfg:
     return HealthcheckCfg(
         test=item["test"],
@@ -1151,10 +1232,10 @@ def _parse_healthcheck(item: Any) -> HealthcheckCfg:
 
 
 def _parse_endpoint(item: Any) -> EndpointCfg:
-    return EndpointCfg(
-        label=item["label"],
-        url=item["url"],
-    )
+    section = item.get("section", "endpoints")
+    if section not in ("endpoints", "ingress"):
+        raise ValueError("Endpoint section must be 'endpoints' or 'ingress'.")
+    return EndpointCfg(label=item["label"], url=item["url"], section=section)
 
 
 def _parse_container(item: Any) -> ContainerCfg:
@@ -1170,11 +1251,15 @@ def _parse_container(item: Any) -> ContainerCfg:
         container_name=item.get("container_name"),
         workdir=item.get("workdir"),
         command=item.get("command", []),
+        init=_boolify_value(item.get("init")),
+        privileged=_boolify_value(item.get("privileged")),
+        cap_add=item.get("cap_add"),
         volumes=item.get("volumes", []),
         environment=item.get("environment", []),
         ports=item.get("ports", []),
         networks=item.get("networks", []),
         network_mode=item.get("network_mode"),
+        network_aliases=item.get("network_aliases"),
         extra_hosts=item.get("extra_hosts", []),
         user=item.get("user"),
         group_add=item.get("group_add", []),
@@ -1239,6 +1324,7 @@ def _parse_network(item: Any) -> NetworkCfg:
             if isinstance(enable_ipv6_value, bool)
             else enable_ipv6_value
         ),
+        internal=_boolify_value(item.get("internal")),
         driver_opts=item.get("driver_opts"),
         ipam=item.get("ipam"),
     )
@@ -1260,8 +1346,15 @@ def _parse_volume(item: Any) -> VolumeCfg:
     )
 
 
+def _boolify_value(value: Any) -> Any:
+    """Normalize a YAML boolean into the "true"/"false" string form every
+    `boolify` dataclass field stores; anything else passes through."""
+    return bool_to_str(value) if isinstance(value, bool) else value
+
+
 def _parse_service_template_ref(item: Any) -> ServiceTemplateRefCfg:
     optional_value = item.get("optional", False)
+    properties = item.get("properties")
     return ServiceTemplateRefCfg(
         template=item["template"],
         tag=item["tag"],
@@ -1270,6 +1363,12 @@ def _parse_service_template_ref(item: Any) -> ServiceTemplateRefCfg:
             if isinstance(optional_value, bool)
             else optional_value
         ),
+        properties=(
+            {str(k): str(v) for k, v in properties.items()}
+            if properties
+            else None
+        ),
+        start=_parse_start(item["start"]) if item.get("start") else None,
     )
 
 
@@ -1346,6 +1445,11 @@ def _parse_environment_template(item: Any) -> EnvironmentTemplateCfg:
         ],
         probes=[_parse_probe(probe) for probe in probes_data],
         ready=_parse_ready(item["ready"]) if item.get("ready") else None,
+        startup_report=(
+            _parse_startup_report(item["startup_report"])
+            if item.get("startup_report")
+            else None
+        ),
         networks=[_parse_network(network) for network in networks_data],
         volumes=[_parse_volume(volume) for volume in volumes_data],
         fragments=(
@@ -1477,6 +1581,11 @@ def _parse_environment(item: Any) -> EnvironmentCfg:
         services=[_parse_service(service) for service in services_data],
         probes=[_parse_probe(probe) for probe in probes_data],
         ready=_parse_ready(item["ready"]) if item.get("ready") else None,
+        startup_report=(
+            _parse_startup_report(item["startup_report"])
+            if item.get("startup_report")
+            else None
+        ),
         networks=[_parse_network(network) for network in networks_data],
         volumes=[_parse_volume(volume) for volume in volumes_data],
         tracking_remote=item.get("tracking_remote"),
@@ -1911,13 +2020,55 @@ class ConfigMng:
 
         :param config: The `Config` object to be saved.
         """
-        # Persist unresolved values so placeholders remain in the file.
-        config.set_unresolved()
-        config_dict = cfg_asdict(config)
+        # Preserve placeholders without flipping resolution for live readers.
+        config_dict = cast(dict[str, Any], cfg_asdict(config, raw=True))
+        self._redact_rendered_secrets(config_dict)
         config.set_resolved()
 
         with open(self.constants.SHPD_CONFIG_FILE, "w", encoding="utf-8") as f:
             yaml.dump(config_dict, f, sort_keys=False)
+        os.chmod(self.constants.SHPD_CONFIG_FILE, 0o600)
+
+    @staticmethod
+    def _redact_rendered_secrets(config_dict: dict[str, Any]) -> None:
+        """Redact secret-like Compose environment values in runtime caches."""
+        sensitive_name = re.compile(
+            r"(?:^|[_-])(?:password|passwd|pass|psw|secret|token|"
+            r"credentials?|private[_-]?key|api[_-]?key)(?:$|[_-])",
+            re.IGNORECASE,
+        )
+        environments = cast(list[dict[str, Any]], config_dict.get("envs") or [])
+        for env in environments:
+            status = cast(dict[str, Any], env.get("status") or {})
+            rendered_config = cast(
+                dict[str, Any], status.get("rendered_config") or {}
+            )
+            for gate, compose_yaml in list(rendered_config.items()):
+                if not isinstance(compose_yaml, str):
+                    continue
+                compose = cast(
+                    dict[str, Any], yaml.safe_load(compose_yaml) or {}
+                )
+                services = cast(dict[str, Any], compose.get("services") or {})
+                for service_value in services.values():
+                    if not isinstance(service_value, dict):
+                        continue
+                    service = cast(dict[str, Any], service_value)
+                    environment = service.get("environment")
+                    if isinstance(environment, list):
+                        env_entries = cast(list[Any], environment)
+                        for index, entry in enumerate(env_entries):
+                            if not isinstance(entry, str) or "=" not in entry:
+                                continue
+                            name = entry.split("=", 1)[0]
+                            if sensitive_name.search(name):
+                                env_entries[index] = f"{name}=REDACTED"
+                    elif isinstance(environment, dict):
+                        environment_map = cast(dict[str, Any], environment)
+                        for name in list(environment_map):
+                            if sensitive_name.search(str(name)):
+                                environment_map[name] = "REDACTED"
+                rendered_config[gate] = yaml.dump(compose, sort_keys=False)
 
     def store(self):
         """
@@ -2309,14 +2460,16 @@ class ConfigMng:
         :param envTag: The tag of the environment to be added/replaced.
         :param newEnv: The new environment configuration.
         """
-        # Ensure we mutate/store the canonical unresolved config tree.
-        self.config.set_unresolved()
-        for i, env in enumerate(self.config.envs):
+        # Update the backing list, not the resolved copy returned on access.
+        envs = cast(
+            list[EnvironmentCfg], object.__getattribute__(self.config, "envs")
+        )
+        for i, env in enumerate(envs):
             if env.tag == envTag:
-                self.config.envs[i] = newEnv
+                envs[i] = newEnv
                 self.store()
                 return
-        self.config.envs.append(newEnv)
+        envs.append(newEnv)
         self.store()
 
     def set_environment_config_value(
@@ -2553,7 +2706,7 @@ class ConfigMng:
             networks.extend(frag.networks or [])
 
         services: list[ServiceCfg] = [
-            self.svc_cfg_from_service_template(template, ref.tag, None)
+            self.svc_cfg_from_service_template_ref(template, ref)
             for ref in svc_refs
             if not ref.is_optional()
             and (template := self.get_service_template(ref.template))
@@ -2567,6 +2720,7 @@ class ConfigMng:
             services=services or None,
             probes=probes or None,
             ready=deepcopy(env_tmpl_cfg.ready),
+            startup_report=deepcopy(env_tmpl_cfg.startup_report),
             networks=networks or None,
             volumes=volumes or None,
             ingress=deepcopy(env_tmpl_cfg.ingress),
@@ -2583,6 +2737,7 @@ class ConfigMng:
             services=deepcopy(other.services),
             probes=deepcopy(other.probes),
             ready=deepcopy(other.ready),
+            startup_report=deepcopy(other.startup_report),
             networks=deepcopy(other.networks),
             volumes=deepcopy(other.volumes),
             tracking_remote=other.tracking_remote,
@@ -2622,6 +2777,55 @@ class ConfigMng:
             containers=[],
             start=None,
         )
+
+    def svc_cfg_from_service_template_ref(
+        self,
+        service_template: ServiceTemplateCfg,
+        ref: ServiceTemplateRefCfg,
+    ) -> ServiceCfg:
+        """
+        Creates a ServiceCfg for one env-template service ref, applying the
+        ref's per-instance overrides (`properties` merged over the
+        template's own, `start` replacing the template's) -- see
+        `ServiceTemplateRefCfg`.
+        """
+        svcCfg = self.svc_cfg_from_service_template(
+            service_template, ref.tag, None
+        )
+        self.apply_service_template_ref_overrides(svcCfg, ref)
+        return svcCfg
+
+    def apply_service_template_ref_overrides(
+        self, svcCfg: ServiceCfg, ref: ServiceTemplateRefCfg
+    ) -> None:
+        """Apply a ref's per-instance overrides onto a realized service."""
+        if ref.properties:
+            svcCfg.properties = {
+                **(svcCfg.properties or {}),
+                **deepcopy(ref.properties),
+            }
+        if ref.start is not None:
+            svcCfg.start = deepcopy(ref.start)
+
+    def find_service_template_ref(
+        self, env_template: str, service_template: str, svc_tag: str
+    ) -> Optional[ServiceTemplateRefCfg]:
+        """
+        Return the env template's own ref declaring `svc_tag` from
+        `service_template`, if any -- e.g. an `optional` ref opted into
+        later via `svc add`, so it still gets its per-instance overrides.
+        """
+        env_tmpl = self.get_environment_template(env_template)
+        if env_tmpl is None:
+            return None
+        canonical = self.get_canonical_id(service_template)
+        for ref in env_tmpl.service_templates or []:
+            if (
+                ref.tag == svc_tag
+                and self.get_canonical_id(ref.template) == canonical
+            ):
+                return ref
+        return None
 
     def svc_cfg_from_service_template(
         self,

@@ -283,6 +283,7 @@ def test_describe_svc_renders_summary_table(mocker: MockerFixture):
         cli_flags={},
         configMng=mocker.Mock(),
         svcFactory=mocker.Mock(),
+        render_env_target=lambda _: {},
     )
     env_cfg = mocker.Mock()
     service = mocker.Mock()
@@ -337,6 +338,7 @@ def test_describe_svc_with_details_renders_tree(mocker: MockerFixture):
         cli_flags={"details": True},
         configMng=mocker.Mock(),
         svcFactory=mocker.Mock(),
+        render_env_target=lambda _: {},
     )
     env_cfg = mocker.Mock()
     service = mocker.Mock()
@@ -355,3 +357,31 @@ def test_describe_svc_with_details_renders_tree(mocker: MockerFixture):
 
     render_table.assert_called_once()
     console_print.assert_called_once_with("tree")
+
+
+def test_start_svc_uses_fresh_compose_and_restores_cached_config(
+    mocker: MockerFixture,
+):
+    cached = {"ungated": "environment: APP_PASSWORD=REDACTED"}
+    fresh = {"ungated": "environment: APP_PASSWORD=actual-value"}
+    env_cfg = SimpleNamespace(status=SimpleNamespace(rendered_config=cached))
+    render_env_target = mocker.Mock(return_value=fresh)
+    mng = ServiceMng(
+        cli_flags={},
+        configMng=mocker.Mock(),
+        svcFactory=mocker.Mock(),
+        render_env_target=render_env_target,
+    )
+    service = mocker.Mock()
+
+    def assert_fresh_config(_cnt_tag: str | None = None):
+        assert env_cfg.status.rendered_config == fresh
+
+    service.start.side_effect = assert_fresh_config
+    mocker.patch.object(mng, "get_service", return_value=service)
+
+    mng.start_svc(env_cfg, "web")
+
+    render_env_target.assert_called_once_with(env_cfg)
+    service.start.assert_called_once_with(None)
+    assert env_cfg.status.rendered_config is cached
