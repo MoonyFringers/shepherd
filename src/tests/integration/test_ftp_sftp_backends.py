@@ -22,7 +22,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 from pathlib import Path
 from typing import Optional
 from unittest.mock import MagicMock
@@ -38,15 +37,7 @@ from storage.snapshot import IndexCatalogue, SnapshotManifest
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.docker,
-    pytest.mark.skipif(
-        subprocess.run(
-            ["docker", "info"],
-            capture_output=True,
-            timeout=5,
-        ).returncode
-        != 0,
-        reason="Docker daemon not available",
-    ),
+    pytest.mark.usefixtures("requires_docker"),
 ]
 
 # ---------------------------------------------------------------------------

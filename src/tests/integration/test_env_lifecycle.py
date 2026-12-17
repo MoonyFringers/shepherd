@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,13 +16,7 @@ from shepctl import cli
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        subprocess.run(
-            ["docker", "info"], capture_output=True, timeout=5
-        ).returncode
-        != 0,
-        reason="Docker daemon not available",
-    ),
+    pytest.mark.usefixtures("requires_docker"),
 ]
 
 
