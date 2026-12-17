@@ -557,14 +557,13 @@ class EndpointCfg(Resolvable):
     running -- a label and a `${VAR}`/`#{ref}`-resolvable URL, rendered
     by `environment/render.py`'s `build_env_status_tree` under that
     service in both `env status` and `env up`'s completion display
-    (they share one render pipeline). Purely declarative: covers a
-    templated URL string, not a dynamically-detected one (e.g. a
-    runtime-assigned port) -- add a plugin-side hook later if that's
-    ever needed.
+    (they share one render pipeline). Environment backends can override
+    these declarations with runtime endpoints in detailed reports.
     """
 
     label: str
     url: str
+    section: str = "endpoints"
 
 
 @dataclass
@@ -686,6 +685,15 @@ class ReadyCfg(Resolvable):
     """
 
     when_probes: Optional[list[str]] = None
+
+
+@dataclass
+class StartupReportCfg(Resolvable):
+    """Controls the persistent report printed after a successful start."""
+
+    mode: str = "summary"
+    services: Optional[list[str]] = None
+    sections: Optional[list[str]] = None
 
 
 @dataclass
@@ -869,6 +877,7 @@ class EnvironmentTemplateCfg(Resolvable):
     networks: Optional[list[NetworkCfg]]
     volumes: Optional[list[VolumeCfg]]
     ready: Optional[ReadyCfg] = None
+    startup_report: Optional[StartupReportCfg] = None
     fragments: Optional[list[FragmentRefCfg]] = None
     # Templates carry ingress config too, not just realized environments --
     # `env_cfg_from_tag` copies this onto the `EnvironmentCfg` it builds, so
@@ -891,6 +900,7 @@ class EnvironmentCfg(Resolvable):
     networks: Optional[list[NetworkCfg]]
     volumes: Optional[list[VolumeCfg]]
     ready: Optional[ReadyCfg] = None
+    startup_report: Optional[StartupReportCfg] = None
     tracking_remote: Optional[str] = None
     dehydrated: Optional[bool] = None
     status: EntityStatus = field(default_factory=EntityStatus)
@@ -1176,6 +1186,41 @@ def _parse_ready(item: Any) -> ReadyCfg:
     )
 
 
+def _parse_startup_report(item: Any) -> StartupReportCfg:
+    if not isinstance(item, dict):
+        raise ValueError("Startup report must be a mapping.")
+    item = cast(dict[str, Any], item)
+    mode = cast(str, item.get("mode", "summary"))
+    if mode not in ("none", "summary", "detailed"):
+        raise ValueError(
+            "Startup report mode must be 'none', 'summary', or 'detailed'."
+        )
+    services_value: Any = item.get("services")
+    if services_value is not None and (
+        not isinstance(services_value, list)
+        or not all(
+            isinstance(service, str)
+            for service in cast(list[Any], services_value)
+        )
+    ):
+        raise ValueError("Startup report services must be a list of strings.")
+    sections_value: Any = item.get("sections")
+    if sections_value is not None:
+        if not isinstance(sections_value, list) or not all(
+            section in ("resources", "endpoints", "ingress")
+            for section in cast(list[Any], sections_value)
+        ):
+            raise ValueError(
+                "Startup report sections may contain only resources, "
+                "endpoints, or ingress."
+            )
+    return StartupReportCfg(
+        mode=mode,
+        services=cast(Optional[list[str]], services_value),
+        sections=cast(Optional[list[str]], sections_value),
+    )
+
+
 def _parse_healthcheck(item: Any) -> HealthcheckCfg:
     return HealthcheckCfg(
         test=item["test"],
@@ -1187,10 +1232,10 @@ def _parse_healthcheck(item: Any) -> HealthcheckCfg:
 
 
 def _parse_endpoint(item: Any) -> EndpointCfg:
-    return EndpointCfg(
-        label=item["label"],
-        url=item["url"],
-    )
+    section = item.get("section", "endpoints")
+    if section not in ("endpoints", "ingress"):
+        raise ValueError("Endpoint section must be 'endpoints' or 'ingress'.")
+    return EndpointCfg(label=item["label"], url=item["url"], section=section)
 
 
 def _parse_container(item: Any) -> ContainerCfg:
@@ -1400,6 +1445,11 @@ def _parse_environment_template(item: Any) -> EnvironmentTemplateCfg:
         ],
         probes=[_parse_probe(probe) for probe in probes_data],
         ready=_parse_ready(item["ready"]) if item.get("ready") else None,
+        startup_report=(
+            _parse_startup_report(item["startup_report"])
+            if item.get("startup_report")
+            else None
+        ),
         networks=[_parse_network(network) for network in networks_data],
         volumes=[_parse_volume(volume) for volume in volumes_data],
         fragments=(
@@ -1531,6 +1581,11 @@ def _parse_environment(item: Any) -> EnvironmentCfg:
         services=[_parse_service(service) for service in services_data],
         probes=[_parse_probe(probe) for probe in probes_data],
         ready=_parse_ready(item["ready"]) if item.get("ready") else None,
+        startup_report=(
+            _parse_startup_report(item["startup_report"])
+            if item.get("startup_report")
+            else None
+        ),
         networks=[_parse_network(network) for network in networks_data],
         volumes=[_parse_volume(volume) for volume in volumes_data],
         tracking_remote=item.get("tracking_remote"),
@@ -2665,6 +2720,7 @@ class ConfigMng:
             services=services or None,
             probes=probes or None,
             ready=deepcopy(env_tmpl_cfg.ready),
+            startup_report=deepcopy(env_tmpl_cfg.startup_report),
             networks=networks or None,
             volumes=volumes or None,
             ingress=deepcopy(env_tmpl_cfg.ingress),
@@ -2681,6 +2737,7 @@ class ConfigMng:
             services=deepcopy(other.services),
             probes=deepcopy(other.probes),
             ready=deepcopy(other.ready),
+            startup_report=deepcopy(other.startup_report),
             networks=deepcopy(other.networks),
             volumes=deepcopy(other.volumes),
             tracking_remote=other.tracking_remote,

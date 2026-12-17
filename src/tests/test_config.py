@@ -274,6 +274,7 @@ service_templates:
         endpoints:
           - label: http
             url: "https://app-#{env.tag}.${domain}"
+            section: ingress
 """
     config = _load_config_with_yaml(
         mocker,
@@ -286,6 +287,7 @@ service_templates:
     endpoints = config.service_templates[0].containers[0].endpoints
     assert endpoints and len(endpoints) == 1
     assert endpoints[0].label == "http"
+    assert endpoints[0].section == "ingress"
     # #{env.tag} only resolves once this container is nested under a
     # real EnvironmentCfg (the ref map is env-scoped) -- unresolved
     # here is correct; ${domain} still resolves via user_values.
@@ -1238,10 +1240,12 @@ def test_store_config_with_real_files():
             expected.setdefault("remotes", None)
             for item in expected.get("env_templates", []):
                 item.setdefault("ready", None)
+                item.setdefault("startup_report", None)
                 item.setdefault("fragments", None)
                 item.setdefault("ingress", None)
             for item in expected.get("envs", []):
                 item.setdefault("ready", None)
+                item.setdefault("startup_report", None)
                 item.setdefault("tracking_remote", None)
                 item.setdefault("dehydrated", None)
                 item.setdefault("config", None)
@@ -1671,10 +1675,12 @@ def test_store_config_with_refs_with_real_files():
             expected.setdefault("remotes", None)
             for item in expected.get("env_templates", []):
                 item.setdefault("ready", None)
+                item.setdefault("startup_report", None)
                 item.setdefault("fragments", None)
                 item.setdefault("ingress", None)
             for item in expected.get("envs", []):
                 item.setdefault("ready", None)
+                item.setdefault("startup_report", None)
                 item.setdefault("tracking_remote", None)
                 item.setdefault("dehydrated", None)
                 item.setdefault("config", None)
@@ -2427,11 +2433,66 @@ def test_parse_environment_template_no_ingress():
 
 
 @pytest.mark.cfg
+def test_parse_environment_template_startup_report():
+    from config.config import _parse_environment_template
+
+    tmpl = _parse_environment_template(
+        {
+            "tag": "full",
+            "factory": "docker-compose",
+            "startup_report": {
+                "mode": "detailed",
+                "services": ["db", "storage"],
+                "sections": ["resources", "endpoints", "ingress"],
+            },
+        }
+    )
+
+    assert tmpl.startup_report is not None
+    assert tmpl.startup_report.mode == "detailed"
+    assert tmpl.startup_report.services == ["db", "storage"]
+    assert tmpl.startup_report.sections == [
+        "resources",
+        "endpoints",
+        "ingress",
+    ]
+
+
+@pytest.mark.cfg
+@pytest.mark.parametrize(
+    "startup_report",
+    [
+        {"mode": "verbose"},
+        {"services": "db"},
+        {"sections": ["ports"]},
+    ],
+)
+def test_parse_environment_template_rejects_invalid_startup_report(
+    startup_report: dict[str, Any],
+):
+    from config.config import _parse_environment_template
+
+    with pytest.raises(ValueError, match="Startup report"):
+        _parse_environment_template(
+            {
+                "tag": "full",
+                "factory": "docker-compose",
+                "startup_report": startup_report,
+            }
+        )
+
+
+@pytest.mark.cfg
 def test_env_cfg_from_tag_copies_template_ingress(mocker: MockerFixture):
     """`env add` must carry a template's `ingress:` block onto the
     realized environment -- otherwise a plugin-declared template's ingress
     config silently disappears the moment a user instantiates it."""
-    from config.config import ConfigMng, EnvironmentTemplateCfg, IngressCfg
+    from config.config import (
+        ConfigMng,
+        EnvironmentTemplateCfg,
+        IngressCfg,
+        StartupReportCfg,
+    )
 
     cMng = ConfigMng.__new__(ConfigMng)
     mocker.patch.object(
@@ -2446,12 +2507,20 @@ def test_env_cfg_from_tag_copies_template_ingress(mocker: MockerFixture):
         networks=None,
         volumes=None,
         ingress=IngressCfg(domain="sslip.io"),
+        startup_report=StartupReportCfg(
+            mode="detailed",
+            services=["db"],
+            sections=["endpoints"],
+        ),
     )
 
     env = cMng.env_cfg_from_tag(tmpl, "my-env")
 
     assert env.ingress is not None
     assert env.ingress.domain == "sslip.io"
+    assert env.startup_report is not None
+    assert env.startup_report.mode == "detailed"
+    assert env.startup_report.services == ["db"]
 
 
 @pytest.mark.docker

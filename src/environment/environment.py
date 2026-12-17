@@ -23,7 +23,7 @@ from typing import IO, Any, Callable, Optional
 import yaml
 
 from config import ConfigMng, EnvironmentCfg, EnvironmentTemplateCfg
-from config.config import ContainerCfg, ServiceCfg, StartCfg
+from config.config import ContainerCfg, EndpointCfg, ServiceCfg, StartCfg
 from ingress import (
     CORE_INGRESS_PROVIDER_TYPE_IDS,
     IngressContainerRef,
@@ -38,12 +38,14 @@ from util import Util
 from util.constants import DEFAULT_COMPOSE_COMMAND_LOG_LIMIT
 
 from .render import (
+    EndpointsStatus,
     build_command_error_panel,
     build_command_log_panel,
     build_env_details_tree,
     build_env_status_tree,
     build_probe_error_from_results,
     build_probe_status_tree,
+    build_startup_report,
     collect_env_status,
     dump_grouped_yaml,
     format_service_gate_details,
@@ -832,6 +834,12 @@ class Environment(ABC):
         """Return the list of services in the environment."""
         return self.services
 
+    def get_report_endpoints(
+        self, running_services: set[str]
+    ) -> dict[str, list[EndpointCfg]]:
+        """Override declared endpoints for running services in status views."""
+        return {}
+
     def get_service(self, svc_name: str) -> Optional[Service]:
         """Get a service by name."""
         for service in self.services:
@@ -1139,6 +1147,7 @@ class EnvironmentMng:
         timeout_seconds: Optional[int] = 60,
         watch: bool = False,
         keep_output: bool = False,
+        report: Optional[str] = None,
     ):
         """Start an environment."""
         if timeout_seconds is not None and timeout_seconds < 0:
@@ -1146,6 +1155,7 @@ class EnvironmentMng:
                 "Timeout must be greater than or equal to 0."
             )
         env = self.get_environment_from_cfg(envCfg)
+        started = time.monotonic()
         try:
             self.wait_for_env_up(
                 env,
@@ -1161,7 +1171,32 @@ class EnvironmentMng:
             )
             Util.print_error_and_die(message)
             return
-        Util.print(env.envCfg.tag)
+        elapsed_seconds = time.monotonic() - started
+        report_cfg = envCfg.startup_report
+        report_mode = report or (
+            report_cfg.mode if report_cfg is not None else "summary"
+        )
+        if report_mode == "none":
+            Util.print(env.envCfg.tag)
+            return
+        grouped, _, _, _, endpoints = self._collect_env_status(
+            env,
+            include_gates=False,
+        )
+        if not grouped:
+            Util.print(env.envCfg.tag)
+            return
+        Util.console.print(
+            build_startup_report(
+                env,
+                grouped,
+                endpoints,
+                mode=report_mode,
+                elapsed_seconds=elapsed_seconds,
+                services=report_cfg.services if report_cfg else None,
+                sections=report_cfg.sections if report_cfg else None,
+            )
+        )
 
     def stop_env(self, envCfg: EnvironmentCfg, wait: bool = True):
         """Halt an environment."""
@@ -1346,9 +1381,19 @@ class EnvironmentMng:
             probe_timeout_seconds=probe_timeout_seconds,
         )
 
-    def status_env(self, envCfg: EnvironmentCfg, watch: bool = False):
+    def status_env(
+        self,
+        envCfg: EnvironmentCfg,
+        watch: bool = False,
+        report: Optional[str] = None,
+    ):
         """Get environment status."""
         env = self.get_environment_from_cfg(envCfg)
+        if watch and report is not None:
+            Util.print_error_and_die(
+                "The --report option cannot be used with --watch."
+            )
+            return
         if watch:
             self.wait_for_env_up(
                 env,
@@ -1366,6 +1411,20 @@ class EnvironmentMng:
             Util.console.print(
                 f"[yellow]No services found for "
                 f"environment '{envCfg.tag}'[/yellow]"
+            )
+            return
+        if report is not None:
+            report_cfg = envCfg.startup_report
+            Util.console.print(
+                build_startup_report(
+                    env,
+                    grouped,
+                    endpoints,
+                    mode=report,
+                    elapsed_seconds=None,
+                    services=report_cfg.services if report_cfg else None,
+                    sections=report_cfg.sections if report_cfg else None,
+                )
             )
             return
         Util.console.print(
@@ -1453,7 +1512,7 @@ class EnvironmentMng:
         flashing_containers: Optional[set[str]] = None,
         flashing_probes: Optional[set[tuple[str, str]]] = None,
         flashing_summary_keys: Optional[set[str]] = None,
-        endpoints: Optional[dict[str, list[tuple[str, str]]]] = None,
+        endpoints: Optional[EndpointsStatus] = None,
     ):
         return build_env_status_tree(
             env_tag,
@@ -1502,7 +1561,7 @@ class EnvironmentMng:
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         return collect_env_status(
             env,

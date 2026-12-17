@@ -19,6 +19,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from environment.render import (
+    EndpointsStatus,
     build_env_status_summary,
     build_probe_error_from_results,
     build_probe_status_tree,
@@ -30,7 +31,6 @@ if TYPE_CHECKING:
 
 GroupedStatus: TypeAlias = dict[str, list[list[str]]]
 GateStatus: TypeAlias = dict[str, Optional[bool]]
-EndpointsStatus: TypeAlias = dict[str, list[tuple[str, str]]]
 CollectStatusResult: TypeAlias = tuple[
     GroupedStatus, bool, bool, bool, EndpointsStatus
 ]

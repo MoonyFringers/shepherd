@@ -19,6 +19,8 @@ from rich.panel import Panel
 from rich.text import Text
 from rich.tree import Tree
 
+from config import EndpointCfg
+from config.config import ContainerCfg
 from environment.environment import (
     EnvironmentMng,
     NonRecoverableStopError,
@@ -26,9 +28,11 @@ from environment.environment import (
     PullImageProgress,
 )
 from environment.render import (
+    EndpointsStatus,
     build_env_details_tree,
     build_env_status_tree,
     build_probe_status_tree,
+    build_startup_report,
 )
 from environment.status_wait import (
     WaitForEnvStateHooks,
@@ -67,7 +71,7 @@ def test_wait_for_env_up_does_not_exit_while_starting(mocker: MockerFixture):
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         ({}, False, False, False, {}),
@@ -90,7 +94,7 @@ def test_wait_for_env_up_does_not_exit_while_starting(mocker: MockerFixture):
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         idx = min(status_idx["value"], len(status_samples) - 1)
         status_idx["value"] += 1
@@ -114,6 +118,251 @@ def test_wait_for_env_up_does_not_exit_while_starting(mocker: MockerFixture):
     assert start_calls["count"] == 1
     assert status_idx["value"] >= 2
     fake_console.print.assert_called_once_with("tree")
+
+
+def test_detailed_startup_report_groups_resources_and_deduplicates_ingress():
+    containers = [
+        ContainerCfg(
+            tag="web",
+            cpuset="0-3,8-11",
+            endpoints=[
+                EndpointCfg(label="JMX", url="tcp://localhost:8081"),
+                EndpointCfg(
+                    label="HTTPS",
+                    url="https://app.example.test",
+                    section="ingress",
+                ),
+            ],
+        ),
+        ContainerCfg(
+            tag="web-2",
+            cpuset="0-3,8-11",
+            endpoints=[
+                EndpointCfg(
+                    label="HTTPS",
+                    url="https://app.example.test",
+                    section="ingress",
+                )
+            ],
+        ),
+    ]
+    service = SimpleNamespace(
+        svcCfg=SimpleNamespace(tag="storage", containers=containers)
+    )
+    env = SimpleNamespace(
+        envCfg=SimpleNamespace(tag="Sample-Env", ingress=object()),
+        get_services=lambda: [service],
+    )
+    report = build_startup_report(
+        env,
+        {
+            "storage": [
+                ["-", "web", "[bold green]running[/bold green]"],
+                ["-", "web-2", "[bold green]running[/bold green]"],
+            ]
+        },
+        {"storage": [e for c in containers for e in c.endpoints or []]},
+        mode="detailed",
+        elapsed_seconds=13.2,
+        services=["storage", "missing"],
+        sections=["resources", "endpoints", "ingress"],
+    )
+    console = Console(record=True, width=120)
+    console.print(report)
+    rendered = console.export_text()
+
+    assert rendered.startswith("Environment\n-----------\nSample-Env\n")
+    assert "Startup completed in 13.2s." in rendered
+    assert "13.2s" in rendered
+    assert "cpuset 0-3,8-11" in rendered
+    assert "tcp://localhost:8081" in rendered
+    assert rendered.count("https://app.example.test") == 1
+    assert "missing" in rendered
+
+
+def test_detailed_startup_report_follows_configured_service_order():
+    services = [
+        SimpleNamespace(
+            svcCfg=SimpleNamespace(
+                tag=tag, containers=[ContainerCfg(tag=container)]
+            )
+        )
+        for tag, container in (("storage", "web"), ("db", "database"))
+    ]
+    env = SimpleNamespace(
+        envCfg=SimpleNamespace(tag="Sample-Env", ingress=None),
+        get_services=lambda: services,
+    )
+    grouped = {
+        tag: [["-", container, "[bold green]running[/bold green]"]]
+        for tag, container in (("storage", "web"), ("db", "database"))
+    }
+
+    report = build_startup_report(
+        env,
+        grouped,
+        {},
+        mode="detailed",
+        elapsed_seconds=None,
+        services=["db", "storage"],
+    )
+    console = Console(record=True, width=120)
+    console.print(report)
+    rendered = console.export_text()
+
+    assert rendered.index("db Running") < rendered.index("storage Running")
+
+
+def test_startup_and_status_share_runtime_endpoints(
+    mocker: MockerFixture,
+):
+    services = [
+        SimpleNamespace(
+            svcCfg=SimpleNamespace(
+                tag=tag,
+                containers=[
+                    ContainerCfg(
+                        tag="web",
+                        run_container_name=tag,
+                        endpoints=[EndpointCfg(label="HTTP", url=url)],
+                    )
+                ],
+            )
+        )
+        for tag, url in (
+            ("storage", "http://localhost"),
+            ("fallback", "http://fallback:8080"),
+            ("stopped", "http://stopped:8080"),
+        )
+    ]
+    runtime_url = "http://runtime.example.test:8080"
+    ingress_url = "https://existing-proxy.example"
+    ingress = EndpointCfg(label="HTTPS", url=ingress_url, section="ingress")
+    runtime = mocker.Mock(
+        return_value={
+            "storage": [
+                EndpointCfg(label="HTTP", url=runtime_url),
+                ingress,
+                ingress,
+            ],
+        }
+    )
+    env = SimpleNamespace(
+        envCfg=SimpleNamespace(
+            tag="Sample-Env",
+            ingress=None,
+            startup_report=SimpleNamespace(
+                mode="detailed", services=None, sections=None
+            ),
+        ),
+        status=lambda: [
+            {"Service": tag, "State": "running"}
+            for tag in ("storage", "fallback")
+        ],
+        get_services=lambda: services,
+        get_report_endpoints=runtime,
+    )
+    mng = _new_environment_mng(mocker)
+    mocker.patch.object(mng, "get_environment_from_cfg", return_value=env)
+    mocker.patch.object(mng, "wait_for_env_up")
+    console = Console(record=True, width=120)
+    mocker.patch.object(Util, "console", console)
+
+    mng.start_env(env.envCfg)
+    startup = console.export_text()
+    mng.status_env(env.envCfg, report="detailed")
+    detailed = console.export_text()
+    mng.status_env(env.envCfg)
+    status = console.export_text()
+
+    assert runtime.call_args_list == [mocker.call({"storage", "fallback"})] * 3
+    for rendered in (startup, detailed, status):
+        assert runtime_url in rendered
+        assert rendered.count(ingress_url) == 1
+        assert "http://fallback:8080" in rendered
+        assert "http://localhost" not in rendered
+        assert "http://stopped:8080" not in rendered
+
+
+def test_start_env_prints_summary_after_success(mocker: MockerFixture):
+    mng = _new_environment_mng(mocker)
+    env_cfg = SimpleNamespace(
+        tag="test-env",
+        startup_report=SimpleNamespace(
+            mode="summary",
+            services=None,
+            sections=None,
+        ),
+    )
+    env = mocker.Mock()
+    env.envCfg = env_cfg
+    mocker.patch.object(mng, "get_environment_from_cfg", return_value=env)
+    wait_mock = mocker.patch.object(mng, "wait_for_env_up")
+    mocker.patch.object(
+        mng,
+        "_collect_env_status",
+        return_value=(
+            {"db": [["-", "database", "[bold green]running[/bold green]"]]},
+            True,
+            True,
+            True,
+            {},
+        ),
+    )
+    fake_console = mocker.Mock()
+    mocker.patch.object(Util, "console", fake_console)
+
+    mng.start_env(env_cfg)
+
+    wait_mock.assert_called_once()
+    assert "test-env ready in" in str(fake_console.print.call_args.args[0])
+    assert "1/1 containers running" in str(fake_console.print.call_args.args[0])
+
+
+def test_status_env_can_render_report_snapshot(mocker: MockerFixture):
+    mng = _new_environment_mng(mocker)
+    env_cfg = SimpleNamespace(tag="test-env", startup_report=None)
+    env = mocker.Mock()
+    env.envCfg = env_cfg
+    mocker.patch.object(mng, "get_environment_from_cfg", return_value=env)
+    mocker.patch.object(
+        mng,
+        "_collect_env_status",
+        return_value=(
+            {"db": [["-", "database", "[bold green]running[/bold green]"]]},
+            True,
+            True,
+            True,
+            {},
+        ),
+    )
+    fake_console = mocker.Mock()
+    mocker.patch.object(Util, "console", fake_console)
+
+    mng.status_env(env_cfg, report="summary")
+
+    assert "test-env status" in str(fake_console.print.call_args.args[0])
+
+
+def test_status_env_report_cannot_be_combined_with_watch(
+    mocker: MockerFixture,
+):
+    mng = _new_environment_mng(mocker)
+    env_cfg = SimpleNamespace(tag="test-env")
+    env = mocker.Mock()
+    mocker.patch.object(mng, "get_environment_from_cfg", return_value=env)
+    print_error = mocker.patch.object(
+        Util,
+        "print_error_and_die",
+        side_effect=RuntimeError("incompatible options"),
+    )
+
+    with pytest.raises(RuntimeError, match="incompatible options"):
+        mng.status_env(env_cfg, watch=True, report="detailed")
+
+    print_error.assert_called_once_with(
+        "The --report option cannot be used with --watch."
+    )
 
 
 def test_wait_for_env_up_propagates_action_error(mocker: MockerFixture):
@@ -284,7 +533,7 @@ def test_wait_for_env_up_non_terminal_waits_for_running_state(
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         (
@@ -312,7 +561,7 @@ def test_wait_for_env_up_non_terminal_waits_for_running_state(
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         i = min(idx["value"], len(status_samples) - 1)
         idx["value"] += 1
@@ -346,7 +595,7 @@ def test_wait_for_env_down_non_terminal_waits_for_stopped_state(
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         (
@@ -374,7 +623,7 @@ def test_wait_for_env_down_non_terminal_waits_for_stopped_state(
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         i = min(idx["value"], len(status_samples) - 1)
         idx["value"] += 1
@@ -408,7 +657,7 @@ def test_wait_for_env_up_quiet_still_polls_until_running(
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         (
@@ -436,7 +685,7 @@ def test_wait_for_env_up_quiet_still_polls_until_running(
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         i = min(idx["value"], len(status_samples) - 1)
         idx["value"] += 1
@@ -552,7 +801,7 @@ def test_collect_and_render_env_status_shows_endpoints_only_when_running(
     `hlp_get_service_is_running` guard around its endpoint table)."""
     mng = _new_environment_mng(mocker)
 
-    endpoint = SimpleNamespace(label="http", url="https://app.example.test")
+    endpoint = EndpointCfg(label="http", url="https://app.example.test")
     running_container = SimpleNamespace(
         tag="cnt-a",
         run_container_name="svc-a-cnt",
@@ -574,6 +823,7 @@ def test_collect_and_render_env_status_shows_endpoints_only_when_running(
         )
     )
     env = mocker.Mock()
+    env.get_report_endpoints.return_value = {}
     env.status.return_value = [
         {"Service": "svc-a-cnt", "State": "running"},
     ]
@@ -581,7 +831,7 @@ def test_collect_and_render_env_status_shows_endpoints_only_when_running(
 
     grouped, _, _, _, endpoints = mng._collect_env_status(env)
 
-    assert endpoints == {"svc-a": [("http", "https://app.example.test")]}
+    assert endpoints == {"svc-a": [endpoint]}
     assert "svc-b" not in endpoints
 
     tree = mng._build_env_status_tree("env-1", grouped, endpoints=endpoints)
@@ -590,6 +840,39 @@ def test_collect_and_render_env_status_shows_endpoints_only_when_running(
     endpoints_children = [c.label for c in running_node.children]
     assert any("endpoints" in str(label) for label in endpoints_children)
     assert not any("endpoints" in str(c.label) for c in stopped_node.children)
+
+
+def test_collect_env_status_hides_ingress_without_an_ingress_provider(
+    mocker: MockerFixture,
+):
+    mng = _new_environment_mng(mocker)
+    container = SimpleNamespace(
+        tag="web",
+        run_container_name="storage-cnt",
+        endpoints=[
+            EndpointCfg(label="HTTP", url="http://localhost:8080"),
+            EndpointCfg(
+                label="HTTPS",
+                url="https://app.example.test",
+                section="ingress",
+            ),
+        ],
+    )
+    env = mocker.Mock()
+    env.get_report_endpoints.return_value = {}
+    env.envCfg = SimpleNamespace(ingress=None)
+    env.get_services.return_value = [
+        SimpleNamespace(
+            svcCfg=SimpleNamespace(
+                tag="storage", containers=[container], start=None
+            )
+        )
+    ]
+    env.status.return_value = [{"Service": "storage-cnt", "State": "running"}]
+
+    _, _, _, _, endpoints = mng._collect_env_status(env)
+
+    assert endpoints == {"storage": [container.endpoints[0]]}
 
 
 def test_build_env_status_tree_escapes_endpoint_rich_markup(
@@ -606,7 +889,11 @@ def test_build_env_status_tree_escapes_endpoint_rich_markup(
     assertion reflects what a user actually sees on screen."""
     mng = _new_environment_mng(mocker)
 
-    endpoints = {"svc-a": [("[bold red]http[/bold red]", "http://x:8080/")]}
+    endpoints = {
+        "svc-a": [
+            EndpointCfg(label="[bold red]http[/bold red]", url="http://x:8080/")
+        ]
+    }
     grouped: dict[str, list[list[str]]] = {
         "svc-a": [["cnt-a", "cnt-a", "[bold green]running[/bold green]"]]
     }
@@ -1020,6 +1307,7 @@ def test_collect_env_status_includes_probe_details_for_tree_view(
         )
     )
     env = mocker.Mock()
+    env.get_report_endpoints.return_value = {}
     env.status.return_value = [{"Service": "svc-a-cnt", "State": "running"}]
     env.get_services.return_value = [svc]
 
@@ -1045,6 +1333,7 @@ def test_collect_env_status_details_row_shape(mocker: MockerFixture):
         )
     )
     env = mocker.Mock()
+    env.get_report_endpoints.return_value = {}
     env.status.return_value = [{"Service": "svc-a-cnt", "State": "running"}]
     env.get_services.return_value = [svc]
 
@@ -1076,6 +1365,7 @@ def test_collect_env_status_can_omit_gate_details(mocker: MockerFixture):
         )
     )
     env = mocker.Mock()
+    env.get_report_endpoints.return_value = {}
     env.status.return_value = [{"Service": "svc-a-cnt", "State": "running"}]
     env.get_services.return_value = [svc]
 
@@ -1111,7 +1401,7 @@ def test_wait_for_env_down_terminal_main_loop(mocker: MockerFixture):
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         (
@@ -1136,7 +1426,7 @@ def test_wait_for_env_down_terminal_main_loop(mocker: MockerFixture):
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         i = min(idx["value"], len(status_samples) - 1)
         idx["value"] += 1
@@ -1200,7 +1490,7 @@ def test_wait_for_env_up_terminal_no_action_waits_for_first_snapshot(
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         calls["count"] += 1
         if calls["count"] == 1:
@@ -1261,7 +1551,7 @@ def test_wait_for_env_up_watch_clears_ready_badge_on_regression(
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         (
@@ -1293,7 +1583,7 @@ def test_wait_for_env_up_watch_clears_ready_badge_on_regression(
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         i = min(idx["value"], len(status_samples) - 1)
         idx["value"] += 1
@@ -1369,7 +1659,7 @@ def test_wait_for_env_up_watch_flashes_ready_badge_briefly(
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         (
@@ -1394,7 +1684,7 @@ def test_wait_for_env_up_watch_flashes_ready_badge_briefly(
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         idx["value"] += 1
         if idx["value"] > 130:
@@ -1466,7 +1756,7 @@ def test_wait_for_env_up_watch_marks_changed_container_and_probe_for_flash(
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         (
@@ -1509,7 +1799,7 @@ def test_wait_for_env_up_watch_marks_changed_container_and_probe_for_flash(
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         idx["value"] += 1
         if idx["value"] > 12:
@@ -1611,7 +1901,7 @@ def test_wait_for_env_state_uses_custom_progress_label(
             bool,
             bool,
             bool,
-            dict[str, list[tuple[str, str]]],
+            EndpointsStatus,
         ]
     ] = [
         (
@@ -1655,7 +1945,7 @@ def test_wait_for_env_state_uses_custom_progress_label(
         bool,
         bool,
         bool,
-        dict[str, list[tuple[str, str]]],
+        EndpointsStatus,
     ]:
         idx = min(status_idx["value"], len(status_samples) - 1)
         status_idx["value"] += 1

@@ -136,16 +136,22 @@ class PluginEnvironmentView(Protocol):
         timeout_seconds: Optional[int] = 60,
         watch: bool = False,
         keep_output: bool = False,
+        report: Optional[str] = None,
     ) -> None:
-        """Start an environment."""
+        """Start an environment, optionally overriding its startup report."""
         ...
 
     def stop_env(self, envCfg: EnvironmentCfg, wait: bool = True) -> None:
         """Stop an environment."""
         ...
 
-    def status_env(self, envCfg: EnvironmentCfg, watch: bool = False) -> None:
-        """Display the live status of an environment."""
+    def status_env(
+        self,
+        envCfg: EnvironmentCfg,
+        watch: bool = False,
+        report: Optional[str] = None,
+    ) -> None:
+        """Display environment status, optionally as a persistent report."""
         ...
 
 

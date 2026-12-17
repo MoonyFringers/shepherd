@@ -552,6 +552,12 @@ def list_env_templates(shepherd: ShepherdMng):
         "to inspect the command log after an init script error."
     ),
 )
+@click.option(
+    "--report",
+    type=click.Choice(["none", "summary", "detailed"]),
+    default=None,
+    help="Override the configured startup report.",
+)
 @click.pass_obj
 @require_hydrated_env
 def up_env(
@@ -562,11 +568,16 @@ def up_env(
     timeout: Optional[int],
     watch: bool,
     keep_output: bool,
+    report: Optional[str],
 ):
     """Start environment."""
     _apply_show_commands_flags(shepherd, show_commands, show_commands_limit)
     shepherd.environmentMng.start_env(
-        envCfg, timeout_seconds=timeout, watch=watch, keep_output=keep_output
+        envCfg,
+        timeout_seconds=timeout,
+        watch=watch,
+        keep_output=keep_output,
+        report=report,
     )
 
 
@@ -644,6 +655,12 @@ def reload_env(
     is_flag=True,
     help="Keep updating the output until interrupted.",
 )
+@click.option(
+    "--report",
+    type=click.Choice(["summary", "detailed"]),
+    default=None,
+    help="Render a persistent report instead of the status tree.",
+)
 @click.pass_obj
 @require_hydrated_env
 def status_env(
@@ -652,10 +669,11 @@ def status_env(
     show_commands: bool,
     show_commands_limit: int,
     watch: bool,
+    report: Optional[str],
 ):
     """Show environment status."""
     _apply_show_commands_flags(shepherd, show_commands, show_commands_limit)
-    shepherd.environmentMng.status_env(envCfg, watch=watch)
+    shepherd.environmentMng.status_env(envCfg, watch=watch, report=report)
 
 
 @env.command(name="logs")

@@ -1104,7 +1104,11 @@ def test_cli_start_env(
     result = runner.invoke(cli, ["env", "up"])
     assert result.exit_code == 0
     mock_start.assert_called_once_with(
-        mocker.ANY, timeout_seconds=120, watch=False, keep_output=False
+        mocker.ANY,
+        timeout_seconds=120,
+        watch=False,
+        keep_output=False,
+        report=None,
     )
 
 
@@ -1122,7 +1126,11 @@ def test_cli_start_env_watch(
     result = runner.invoke(cli, ["env", "up", "--watch"])
     assert result.exit_code == 0
     mock_start.assert_called_once_with(
-        mocker.ANY, timeout_seconds=120, watch=True, keep_output=False
+        mocker.ANY,
+        timeout_seconds=120,
+        watch=True,
+        keep_output=False,
+        report=None,
     )
 
 
@@ -1144,7 +1152,24 @@ def test_cli_start_env_with_timeout(
         "timeout_seconds": 30,
         "watch": False,
         "keep_output": False,
+        "report": None,
     }
+
+
+@pytest.mark.shpd
+def test_cli_start_env_report_override(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+):
+    mock_start = mocker.patch.object(EnvironmentMng, "start_env")
+    shpd_path = shpd_conf[0]
+    shpd_path.mkdir(parents=True, exist_ok=True)
+    shpd_yaml = shpd_path / ".shpd.yaml"
+    shpd_yaml.write_text(read_fixture("shpd", "shpd.yaml"))
+
+    result = runner.invoke(cli, ["env", "up", "--report", "detailed"])
+
+    assert result.exit_code == 0
+    assert mock_start.call_args.kwargs["report"] == "detailed"
 
 
 @pytest.mark.shpd
@@ -1224,7 +1249,7 @@ def test_cli_status_env(
 
     result = runner.invoke(cli, ["env", "status"])
     assert result.exit_code == 0
-    mock_status.assert_called_once_with(mocker.ANY, watch=False)
+    mock_status.assert_called_once_with(mocker.ANY, watch=False, report=None)
 
 
 @pytest.mark.shpd
@@ -1240,7 +1265,7 @@ def test_cli_status_env_watch(
 
     result = runner.invoke(cli, ["env", "status", "--watch"])
     assert result.exit_code == 0
-    mock_status.assert_called_once_with(mocker.ANY, watch=True)
+    mock_status.assert_called_once_with(mocker.ANY, watch=True, report=None)
 
 
 @pytest.mark.shpd
@@ -1256,7 +1281,22 @@ def test_cli_status_watch_default(
 
     result = runner.invoke(cli, ["env", "status", "--watch"])
     assert result.exit_code == 0
-    mock_status.assert_called_once_with(mocker.ANY, watch=True)
+    mock_status.assert_called_once_with(mocker.ANY, watch=True, report=None)
+
+
+@pytest.mark.shpd
+def test_cli_status_env_report_override(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+):
+    mock_status = mocker.patch.object(EnvironmentMng, "status_env")
+    shpd_path = shpd_conf[0]
+    shpd_path.mkdir(parents=True, exist_ok=True)
+    (shpd_path / ".shpd.yaml").write_text(read_fixture("shpd", "shpd.yaml"))
+
+    result = runner.invoke(cli, ["env", "status", "--report", "detailed"])
+
+    assert result.exit_code == 0
+    assert mock_status.call_args.kwargs["report"] == "detailed"
 
 
 # probe tests
