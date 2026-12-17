@@ -159,6 +159,12 @@ Install a plugin archive into the managed plugin root under
 
 The archive must contain exactly one `plugin.yaml` descriptor.
 
+Options:
+
+- `--force`: replace an already-installed plugin (upgrade). Its enabled flag
+  and persisted `config` values are kept; keys the new version adds to
+  `default_config` are added with their defaults.
+
 #### `plugin enable PLUGIN_ID`
 
 Enable one installed plugin in the persisted inventory.

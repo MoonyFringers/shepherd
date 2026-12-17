@@ -118,8 +118,14 @@ class PluginMng:
                 )
 
             shutil.move(descriptor_dir, target_dir)
+            # On upgrade, keep the user's values but pick up keys the new
+            # version added to `default_config` -- otherwise its templates
+            # would reference `${VAR}`s that resolve nowhere.
             new_config = (
-                existing.config
+                {
+                    **(descriptor.default_config or {}),
+                    **(existing.config or {}),
+                }
                 if existing is not None
                 else descriptor.default_config
             )

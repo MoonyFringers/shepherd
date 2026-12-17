@@ -697,6 +697,38 @@ def test_plugin_install_force_preserves_enabled_state_and_config(
     assert plugin["config"] == {"region": "us-east-1"}
 
 
+@pytest.mark.shpd
+def test_plugin_install_force_adds_new_default_config_keys(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    tmp_path: Path,
+):
+    """An upgrade picks up keys the new version added to `default_config`
+    (its templates may reference them) without overriding user values."""
+    shpd_yaml = shpd_conf[0] / ".shpd.yaml"
+    runner.invoke(
+        cli, ["plugin", "install", _make_plugin_archive(str(tmp_path / "v1"))]
+    )
+    stored = yaml.safe_load(shpd_yaml.read_text())
+    stored["plugins"][0]["config"] = {"region": "us-east-1"}
+    shpd_yaml.write_text(yaml.dump(stored, sort_keys=False))
+
+    archive_v2 = _make_plugin_archive(str(tmp_path / "v2"), version="2.0.0")
+    v2_yaml = tmp_path / "v2" / "runtime-plugin" / "plugin.yaml"
+    descriptor = yaml.safe_load(v2_yaml.read_text())
+    descriptor["default_config"]["zone"] = "b"
+    v2_yaml.write_text(yaml.dump(descriptor, sort_keys=False))
+    with tarfile.open(archive_v2, "w:gz") as tar:
+        tar.add(v2_yaml.parent, arcname="runtime-plugin")
+
+    result = runner.invoke(cli, ["plugin", "install", "--force", archive_v2])
+
+    assert result.exit_code == 0, result.output
+    stored = yaml.safe_load(shpd_yaml.read_text())
+    plugin = next(p for p in stored["plugins"] if p["id"] == "runtime-plugin")
+    assert plugin["config"] == {"region": "us-east-1", "zone": "b"}
+
+
 # ---------------------------------------------------------------------------
 # env_template_fragments — registration tests
 # ---------------------------------------------------------------------------
