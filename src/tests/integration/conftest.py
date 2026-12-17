@@ -18,6 +18,7 @@ import paramiko
 import pytest
 import requests
 from click.testing import CliRunner
+from docker_probe import docker_daemon_available
 
 from config.config import RemoteCfg, RemoteChunkCfg
 from shepctl import cli
@@ -101,6 +102,18 @@ def _wait_registry_ready(host: str, port: int, timeout: float = 30.0) -> None:
             pass
         time.sleep(0.5)
     raise TimeoutError(f"Registry {host}:{port} not ready after {timeout}s")
+
+
+@pytest.fixture(scope="session")
+def requires_docker() -> None:
+    """Skip unless a Docker daemon responds.
+
+    Probing in a fixture rather than a module-level `skipif` keeps
+    collection (including deselected unit-test runs) free of Docker
+    calls, and a slow or missing daemon skips instead of erroring.
+    """
+    if not docker_daemon_available():
+        pytest.skip("Docker daemon not available")
 
 
 def read_fixture(*parts: str) -> str:
