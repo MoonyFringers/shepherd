@@ -360,7 +360,7 @@ class DockerComposeEnv(Environment):
                 ) and not result.timed_out
 
         started_now: set[str] = set()
-        for gate_key, _ in rendered_map.items():
+        for gate_key in rendered_map:
             if gate_key in started_gate_keys:
                 continue
 
@@ -380,7 +380,7 @@ class DockerComposeEnv(Environment):
                 for k in rendered_map.keys()
                 if k in started_gate_keys or k == gate_key
             ]
-            missing = self._find_missing_images()
+            missing = self._find_missing_images(compose_stack)
             if missing:
                 try:
                     pull_result = self._run_compose_pull_streaming(
@@ -932,20 +932,29 @@ class DockerComposeEnv(Environment):
         )
         return services
 
-    def _find_missing_images(self) -> list[tuple[str, str, str]]:
+    def _find_missing_images(
+        self, compose_stack: list[str]
+    ) -> list[tuple[str, str, str]]:
         """Return (service_tag, compose_service_key, image) triples for
-        images absent locally.
+        images in the active compose stack that are absent locally.
 
-        `compose_service_key` is `container.run_container_name`, the key
-        under which the container appears in the rendered compose YAML
-        (and therefore the argument `docker compose pull` expects) --
-        this is not the same as the shepherd service tag.
+        Use the rendered stack for resolved image names and valid pull
+        targets, and the Shepherd service tags for progress display.
         """
+        service_tags = {
+            container.run_container_name: svc.svcCfg.tag
+            for svc in self.services
+            for container in svc.svcCfg.containers or []
+        }
         entries: list[tuple[str, str, str]] = []
         seen_images: set[str] = set()
-        for svc in self.services:
-            for container in svc.svcCfg.containers or []:
-                img = getattr(container, "image", None)
+        for compose_yaml in compose_stack:
+            config = cast(dict[str, Any], yaml.safe_load(compose_yaml))
+            services = cast(
+                dict[str, dict[str, Any]], config.get("services") or {}
+            )
+            for key, definition in services.items():
+                img = cast(Optional[str], definition.get("image"))
                 if not img or img in seen_images:
                     continue
                 seen_images.add(img)
@@ -962,10 +971,7 @@ class DockerComposeEnv(Environment):
                     text=True,
                 )
                 if result.returncode != 0:
-                    compose_service_key = container.run_container_name
-                    if not compose_service_key:
-                        continue
-                    entries.append((svc.svcCfg.tag, compose_service_key, img))
+                    entries.append((service_tags.get(key, key), key, img))
         return entries
 
     def _run_compose_pull_streaming(
