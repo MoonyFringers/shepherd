@@ -5,6 +5,7 @@
 # Open-source: see LICENSE (AGPL-3.0-only).
 # Commercial: see LICENSE-COMMERCIAL or contact licensing@moonyfringers.net.
 
+import hashlib
 import logging
 import os
 import re
@@ -17,6 +18,7 @@ from config.config import ContainerCfg
 from util import Util
 
 _INVALID_PROJECT_NAME_CHARS = re.compile(r"[^a-z0-9_-]")
+_VALID_PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
 def compose_project_name(env_tag: str) -> str:
@@ -28,8 +30,13 @@ def compose_project_name(env_tag: str) -> str:
     mixed-case `Sample-Env`), so every compose invocation and
     every rendered `name:` goes through this one mapping.
     """
-    name = _INVALID_PROJECT_NAME_CHARS.sub("-", env_tag.lower())
-    return name.lstrip("-_") or "shepherd"
+    if _VALID_PROJECT_NAME.fullmatch(env_tag):
+        return env_tag
+
+    name = _INVALID_PROJECT_NAME_CHARS.sub("-", env_tag.lower()).lstrip("-_")
+    name = name or "shepherd"
+    suffix = hashlib.sha256(env_tag.encode("utf-8")).hexdigest()[:12]
+    return f"{name}-{suffix}"
 
 
 def run_compose(

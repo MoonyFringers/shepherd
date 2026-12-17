@@ -2793,19 +2793,20 @@ def test_render_container_run_environment_overrides_declared_by_key():
 
 @pytest.mark.cfg
 def test_compose_project_name_normalizes_env_tag():
-    """Compose rejects uppercase and other characters in project names;
-    environment tags don't."""
+    """Keep valid names and distinguish tags that normalize alike."""
     from docker.docker_compose_util import compose_project_name
 
-    assert compose_project_name("Sample-Env") == "sample-env"
-    assert compose_project_name("my.env v2") == "my-env-v2"
-    assert compose_project_name("-Env") == "env"
+    assert compose_project_name("Sample-Env").startswith("sample-env-")
+    assert compose_project_name("my.env v2").startswith("my-env-v2-")
+    assert compose_project_name("-Env").startswith("env-")
     assert compose_project_name("test-1") == "test-1"
+    assert compose_project_name("Demo") != compose_project_name("demo")
+    assert compose_project_name("Demo") == compose_project_name("Demo")
 
 
 @pytest.mark.cfg
 def test_run_compose_passes_normalized_project_name(mocker: MockerFixture):
-    from docker.docker_compose_util import run_compose
+    from docker.docker_compose_util import compose_project_name, run_compose
 
     mock_run = mocker.patch(
         "docker.docker_compose_util.subprocess.run",
@@ -2817,7 +2818,7 @@ def test_run_compose_passes_normalized_project_name(mocker: MockerFixture):
     run_compose("services: {}\n", "ps", project_name="Sample-Env")
 
     cmd = mock_run.call_args.args[0]
-    assert cmd[cmd.index("-p") + 1] == "sample-env"
+    assert cmd[cmd.index("-p") + 1] == compose_project_name("Sample-Env")
 
 
 # ---------------------------------------------------------------------------

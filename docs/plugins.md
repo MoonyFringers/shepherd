@@ -173,9 +173,10 @@ instance that leaves that property empty. Overrides on an `optional` ref
 also apply when that service is opted into later with `svc add`.
 
 Environment tags may be mixed-case (e.g. `Sample-Env`); the
-Docker Compose project name derived from them is normalized to Compose's
-lowercase rules, while container names/hostnames keep whatever case the
-config gives them.
+Docker Compose project name derived from a tag that needs normalization
+gets a stable hash suffix to prevent distinct tags from sharing a
+project. Already-valid lowercase names are preserved, while container
+names/hostnames keep whatever case the config gives them.
 
 An individual environment instance (an entry under `envs:`, the thing
 created by `env add <template> <tag>`) can also carry its own `config`
