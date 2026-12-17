@@ -16,7 +16,10 @@ from unittest.mock import mock_open
 import pytest
 import yaml
 from pytest_mock import MockerFixture
-from test_util import add_container_field_defaults, read_fixture
+from test_util import (
+    add_container_field_defaults,
+    read_fixture,
+)
 
 from config import (
     Config,
@@ -1259,6 +1262,48 @@ def test_store_config_with_real_files():
         for file_path in (".shpd.yaml", ".shpd.conf"):
             if os.path.exists(file_path):
                 os.remove(file_path)
+
+
+@pytest.mark.cfg
+def test_store_config_omits_rendered_compose_secrets(tmp_path: Path):
+    """Redact secret environment values in persisted runtime Compose YAML."""
+    shpd_path = tmp_path / "shpd"
+    shpd_path.mkdir()
+    values_file = tmp_path / ".shpd.conf"
+    values = read_fixture("cfg", "values.conf")
+    values_file.write_text(
+        values.replace("${test_path}", str(shpd_path))
+        + "\napi_password=do-not-persist-this\n",
+        encoding="utf-8",
+    )
+    config_file = shpd_path / ".shpd.yaml"
+    config_file.write_text(read_fixture("cfg", "shpd.yaml"), encoding="utf-8")
+
+    config_mng = ConfigMng(str(values_file))
+    config = config_mng.load_config()
+    config.envs[0].status.rendered_config = {
+        "ungated": (
+            "services:\n  dashboard:\n    environment:\n"
+            "    - APP_ADMIN_PASSWORD=do-not-persist-this\n"
+            "    - APP_MODE=production\n"
+        )
+    }
+
+    config_mng.store_config(config)
+
+    content = config_file.read_text(encoding="utf-8")
+    assert "do-not-persist-this" not in content
+    saved = yaml.safe_load(content)
+    rendered = saved["envs"][0]["status"]["rendered_config"]["ungated"]
+    assert "APP_ADMIN_PASSWORD=REDACTED" in rendered
+    assert "APP_MODE=production" in rendered
+    assert config_file.stat().st_mode & 0o777 == 0o600
+    loaded = config_mng.load_config()
+    assert loaded.envs[0].status.rendered_config
+    assert (
+        "APP_ADMIN_PASSWORD=REDACTED"
+        in loaded.envs[0].status.rendered_config["ungated"]
+    )
 
 
 @pytest.mark.cfg

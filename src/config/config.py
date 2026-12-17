@@ -430,8 +430,8 @@ class EntityStatus(Resolvable):
     - `rendered_config`:
       The rendered, engine-specific configuration (e.g. Docker Compose)
       associated with the entity. This field is populated during `start`
-      and cleared on `stop`. The rendered configuration reflects the
-      configuration selected by the first successful probe.
+      and cleared on `stop`. Secret environment variables are redacted
+      when this runtime cache is persisted.
     """
 
     active: bool = False
@@ -1976,11 +1976,56 @@ class ConfigMng:
         """
         # Persist unresolved values so placeholders remain in the file.
         config.set_unresolved()
-        config_dict = cfg_asdict(config)
-        config.set_resolved()
+        try:
+            config_dict = cast(dict[str, Any], cfg_asdict(config))
+            self._redact_rendered_secrets(config_dict)
+        finally:
+            config.set_resolved()
 
         with open(self.constants.SHPD_CONFIG_FILE, "w", encoding="utf-8") as f:
             yaml.dump(config_dict, f, sort_keys=False)
+        os.chmod(self.constants.SHPD_CONFIG_FILE, 0o600)
+
+    @staticmethod
+    def _redact_rendered_secrets(config_dict: dict[str, Any]) -> None:
+        """Redact secret-like Compose environment values in runtime caches."""
+        sensitive_name = re.compile(
+            r"(?:^|[_-])(?:password|passwd|pass|psw|secret|token|"
+            r"credentials?|private[_-]?key|api[_-]?key)(?:$|[_-])",
+            re.IGNORECASE,
+        )
+        environments = cast(list[dict[str, Any]], config_dict.get("envs") or [])
+        for env in environments:
+            status = cast(dict[str, Any], env.get("status") or {})
+            rendered_config = cast(
+                dict[str, Any], status.get("rendered_config") or {}
+            )
+            for gate, compose_yaml in list(rendered_config.items()):
+                if not isinstance(compose_yaml, str):
+                    continue
+                compose = cast(
+                    dict[str, Any], yaml.safe_load(compose_yaml) or {}
+                )
+                services = cast(dict[str, Any], compose.get("services") or {})
+                for service_value in services.values():
+                    if not isinstance(service_value, dict):
+                        continue
+                    service = cast(dict[str, Any], service_value)
+                    environment = service.get("environment")
+                    if isinstance(environment, list):
+                        env_entries = cast(list[Any], environment)
+                        for index, entry in enumerate(env_entries):
+                            if not isinstance(entry, str) or "=" not in entry:
+                                continue
+                            name = entry.split("=", 1)[0]
+                            if sensitive_name.search(name):
+                                env_entries[index] = f"{name}=REDACTED"
+                    elif isinstance(environment, dict):
+                        environment_map = cast(dict[str, Any], environment)
+                        for name in list(environment_map):
+                            if sensitive_name.search(str(name)):
+                                environment_map[name] = "REDACTED"
+                rendered_config[gate] = yaml.dump(compose, sort_keys=False)
 
     def store(self):
         """
