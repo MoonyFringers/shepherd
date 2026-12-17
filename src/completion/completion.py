@@ -81,6 +81,11 @@ class CompletionMng(AbstractCompletionMng):
             OptionSpec(tokens=("-t", "--timeout"), takes_value=True),
             OptionSpec(tokens=("-w", "--watch")),
             OptionSpec(tokens=("--keep-output",)),
+            OptionSpec(
+                tokens=("--report",),
+                takes_value=True,
+                choices=("none", "summary", "detailed"),
+            ),
         ),
         ("env", "halt"): (OptionSpec(tokens=("--no-wait",)),),
         ("env", "reload"): (
@@ -92,6 +97,11 @@ class CompletionMng(AbstractCompletionMng):
             OptionSpec(tokens=("--show-commands",)),
             OptionSpec(tokens=("--show-commands-limit",), takes_value=True),
             OptionSpec(tokens=("-w", "--watch")),
+            OptionSpec(
+                tokens=("--report",),
+                takes_value=True,
+                choices=("summary", "detailed"),
+            ),
         ),
         ("env", "get"): (
             OptionSpec(
@@ -384,9 +394,17 @@ class CompletionMng(AbstractCompletionMng):
         )
 
         if expect_value_for is not None:
+            value_option = next(
+                (
+                    option
+                    for option in self._get_context_options(scope, verb)
+                    if option.tokens == expect_value_for.tokens
+                ),
+                expect_value_for,
+            )
             if last_token in expect_value_for.tokens:
-                if expect_value_for.choices:
-                    return list(expect_value_for.choices)
+                if value_option.choices:
+                    return list(value_option.choices)
                 # Dynamic option value — option token is the current word.
                 # Inject it into sanitized_args so the scope manager can see
                 # which option's value is being completed.
@@ -398,10 +416,10 @@ class CompletionMng(AbstractCompletionMng):
                     )
                 return []
             if not last_token.startswith("-"):
-                if expect_value_for.choices:
+                if value_option.choices:
                     return [
                         choice
-                        for choice in expect_value_for.choices
+                        for choice in value_option.choices
                         if not last_token or choice.startswith(last_token)
                     ]
                 # Dynamic option value with partial prefix: inject the option

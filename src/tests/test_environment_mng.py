@@ -213,6 +213,36 @@ def test_detailed_startup_report_follows_configured_service_order():
     assert rendered.index("db Running") < rendered.index("storage Running")
 
 
+def test_detailed_startup_report_distinguishes_stopped_and_partial_services():
+    services = [
+        SimpleNamespace(svcCfg=SimpleNamespace(tag=tag, containers=[]))
+        for tag in ("stopped", "partial")
+    ]
+    env = SimpleNamespace(
+        envCfg=SimpleNamespace(tag="Sample-Env", ingress=None),
+        get_services=lambda: services,
+    )
+    report = build_startup_report(
+        env,
+        {
+            "stopped": [["-", "web", "[dim]stopped[/dim]"]],
+            "partial": [
+                ["-", "worker", "[bold green]running[/bold green]"],
+                ["-", "web", "[dim]stopped[/dim]"],
+            ],
+        },
+        {},
+        mode="detailed",
+        elapsed_seconds=None,
+    )
+    console = Console(record=True)
+    console.print(report)
+    rendered = console.export_text()
+
+    assert "stopped Stopped" in rendered
+    assert "partial Partial" in rendered
+
+
 def test_startup_and_status_share_runtime_endpoints(
     mocker: MockerFixture,
 ):

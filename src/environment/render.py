@@ -571,11 +571,12 @@ def build_startup_report(
         is_running = all(
             Text.from_markup(row[2]).plain == "running" for row in rows
         )
-        state_label = (
-            "[green]Running[/green]"
-            if is_running
-            else "[yellow]Partial[/yellow]"
-        )
+        if is_running:
+            state_label = "[green]Running[/green]"
+        elif all(Text.from_markup(row[2]).plain == "stopped" for row in rows):
+            state_label = "[dim]Stopped[/dim]"
+        else:
+            state_label = "[yellow]Partial[/yellow]"
         service_node = tree.add(
             f"[bold cyan]{escape(service_tag)}[/bold cyan] " f"{state_label}"
         )

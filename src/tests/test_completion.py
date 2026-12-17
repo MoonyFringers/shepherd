@@ -566,6 +566,7 @@ def test_completion_start_env(
         "-w",
         "--watch",
         "--keep-output",
+        "--report",
     ], "Expected env up flags"
 
 
@@ -587,6 +588,26 @@ def test_completion_start_env_with_option_prefix(
         "--show-commands",
         "--show-commands-limit",
     ], "Expected filtered env up flags"
+
+
+@pytest.mark.compl
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["env", "up", "--report", ""], ["none", "summary", "detailed"]),
+        (["env", "up", "--report", "det"], ["detailed"]),
+        (["env", "status", "--report", ""], ["summary", "detailed"]),
+        (["env", "status", "--report", "sum"], ["summary"]),
+    ],
+)
+def test_completion_env_report_values(
+    shpd_conf: tuple[Path, Path],
+    args: list[str],
+    expected: list[str],
+):
+    sm = ShepherdMng(load_runtime_plugins=False)
+
+    assert sm.completionMng.get_completions(args) == expected
 
 
 @pytest.mark.compl
@@ -1011,6 +1032,7 @@ def test_completion_status_env(
         "--show-commands-limit",
         "-w",
         "--watch",
+        "--report",
     ], "Expected status env flags"
 
 
