@@ -26,17 +26,18 @@ For the architectural rationale and staged implementation plan, see
 
 Plugins are not loaded from arbitrary filesystem paths.
 
-Shepherd reserves a managed plugin root under the local Shepherd home:
+Shepherd reserves a managed plugin root under `shpd_path` (defaults to
+`~/shpd`):
 
 ```text
-~/.shpd/plugins/<plugin-id>/
+<shpd_path>/plugins/<plugin-id>/
 ```
 
 Plugin-owned service template assets are resolved from the installed plugin
 directory using this convention:
 
 ```text
-~/.shpd/plugins/<plugin-id>/templates/svcs/<template-id>/
+<shpd_path>/plugins/<plugin-id>/templates/svcs/<template-id>/
 ```
 
 The install directory is derived from the managed root and the plugin id. It is
@@ -57,7 +58,7 @@ The current CLI exposes plugin inventory management under the `plugin` scope:
 - `shepctl plugin remove <plugin-id>`
 
 These commands operate on the persisted plugin inventory in the main config and
-on the managed plugin root under `~/.shpd/plugins/`.
+on the managed plugin root under `<shpd_path>/plugins/`.
 
 ## Plugin Inventory In Config
 
@@ -476,7 +477,7 @@ attempted.
 Enabled plugins are loaded eagerly during normal startup:
 
 1. Shepherd reads enabled plugin entries from the main config.
-2. It derives each managed install directory from `~/.shpd/plugins/<plugin-id>/`.
+2. It derives the install directory from `<shpd_path>/plugins/<plugin-id>/`.
 3. It validates the installed `plugin.yaml` for every enabled plugin.
 4. It resolves load order by topological sort of the `depends_on` graph;
    any cycle or unsatisfied dependency causes a hard failure before import.

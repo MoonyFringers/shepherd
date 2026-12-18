@@ -42,19 +42,14 @@ plugins integrate with Shepherd.
 
 ## Getting Started
 
-Install shepctl:
-
-```bash
-VER=<release-tag> sh -c "$(curl -sfL https://raw.githubusercontent.com/MoonyFringers/shepherd/main/scripts/install.sh)"
-```
+Follow the [installation guide](docs/install.md) to install from source,
+use a published binary, or install a bundle that includes plugins.
 
 Then:
 
 1. Pick a sample configuration from [`examples/configurations`](examples/configurations).
 2. Pick a sample plugin from [`examples/plugins`](examples/plugins).
 3. Review the available commands with `shepctl --help`.
-4. Read the [installation guide](docs/install.md) for setup details and
-    advanced options.
 
 ## Key Concepts
 
@@ -86,8 +81,9 @@ for the design rationale and the full list of remote operations.
 
 ### OS & System Services
 
-- **Linux**
-  - Debian derived
+- **Linux:** Debian or Ubuntu for automated system dependency setup.
+- **macOS:** source installs with Homebrew and Docker Desktop. The GitHub
+  release workflow builds Linux binaries only.
 
 ## Documentation
 

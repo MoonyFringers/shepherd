@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -2611,4 +2612,225 @@ def test_cli_tls_remove(
     assert result.exit_code == 0, result.output
 
     result = runner.invoke(cli, ["tls", "fingerprint"])
+    assert result.exit_code != 0
+
+
+# =====================================================
+# UPDATE
+# =====================================================
+
+
+@pytest.fixture
+def bundle_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, str]:
+    from test_bundle import publish, write_installed_manifest
+
+    channel = publish(tmp_path, ["1.1.0"], latest="1.1.0")
+    installed = write_installed_manifest(tmp_path / "bundle.yaml", channel)
+    monkeypatch.setenv("SHPD_BUNDLE_MANIFEST", str(installed))
+    return installed, channel
+
+
+@pytest.mark.shpd
+def test_cli_update_requires_bundle_install(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("SHPD_BUNDLE_MANIFEST", raising=False)
+
+    result = runner.invoke(cli, ["self", "update", "--check"])
+
+    assert result.exit_code == 1
+    assert "not installed from a bundle" in result.output
+
+
+@pytest.mark.shpd
+def test_cli_update_check(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+):
+    result = runner.invoke(cli, ["self", "update", "--check"])
+
+    assert result.exit_code == 0
+    assert "acme-shepherd: installed 1.0.0, latest 1.1.0" in result.output
+    assert "Update available." in result.output
+
+
+@pytest.mark.shpd
+def test_cli_update_check_failure(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+    tmp_path: Path,
+):
+    result = runner.invoke(
+        cli,
+        [
+            "self",
+            "update",
+            "--check",
+            "--channel",
+            (tmp_path / "none").as_uri(),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "Update check failed" in result.output
+
+
+@pytest.mark.shpd
+def test_cli_update_installs_latest(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+    mocker: MockerFixture,
+):
+    apply = mocker.patch("bundle.update.UpdateMng.apply")
+    init_kwargs: list[dict[str, object]] = []
+
+    def make_shepherd(*args: object, **kwargs: object) -> ShepherdMng:
+        init_kwargs.append(kwargs)
+        return ShepherdMng(*args, **kwargs)  # type: ignore[arg-type]
+
+    mocker.patch("shepctl.ShepherdMng", side_effect=make_shepherd)
+
+    result = runner.invoke(cli, ["-y", "self", "update"])
+
+    assert result.exit_code == 0, result.output
+    assert init_kwargs[0]["load_runtime_plugins"] is False
+    assert "Installing acme-shepherd 1.1.0..." in result.output
+    bundle_root, work_dir = apply.call_args.args
+    assert bundle_root == work_dir / "extract" / "acme-shepherd-1.1.0"
+    assert apply.call_args.kwargs == {"ensure_deps": False}
+    shutil.rmtree(work_dir)
+
+
+@pytest.mark.shpd
+def test_cli_update_explicit_version_skips_latest_check(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+    mocker: MockerFixture,
+):
+    from test_bundle import write_installed_manifest
+
+    installed, channel = bundle_install
+    write_installed_manifest(installed, channel, version="1.2.0")
+    (Path(channel.removeprefix("file://")) / "LATEST").write_text(
+        "invalid version\n"
+    )
+    apply = mocker.patch("bundle.update.UpdateMng.apply")
+    check = mocker.patch("bundle.update.UpdateMng.check")
+
+    result = runner.invoke(cli, ["-y", "self", "update", "--version", "1.1.0"])
+
+    assert result.exit_code == 0, result.output
+    assert "installed 1.2.0, target 1.1.0" in result.output
+    check.assert_not_called()
+    bundle_root, work_dir = apply.call_args.args
+    assert bundle_root == work_dir / "extract" / "acme-shepherd-1.1.0"
+    shutil.rmtree(work_dir)
+
+
+@pytest.mark.shpd
+@pytest.mark.parametrize("options", [[], ["--check"], ["--force"]])
+def test_cli_update_does_not_follow_older_latest(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+    mocker: MockerFixture,
+    options: list[str],
+):
+    from test_bundle import write_installed_manifest
+
+    installed, channel = bundle_install
+    write_installed_manifest(installed, channel, version="1.2.0")
+    download = mocker.patch("bundle.update.UpdateMng.download")
+
+    result = runner.invoke(cli, ["-y", "self", "update", *options])
+
+    assert result.exit_code == 0, result.output
+    assert "The channel lists an older version." in result.output
+    download.assert_not_called()
+
+
+@pytest.mark.shpd
+def test_cli_update_up_to_date_and_abort(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+    mocker: MockerFixture,
+):
+    from test_bundle import write_installed_manifest
+
+    installed, channel = bundle_install
+    write_installed_manifest(installed, channel, version="1.1.0")
+    download = mocker.patch("bundle.update.UpdateMng.download")
+
+    result = runner.invoke(cli, ["self", "update"])
+    assert result.exit_code == 0
+    assert "Already up to date." in result.output
+
+    result = runner.invoke(cli, ["self", "update", "--force"], input="n\n")
+    assert result.exit_code == 0
+    assert "Aborted." in result.output
+    download.assert_not_called()
+
+
+@pytest.mark.shpd
+def test_cli_update_download_failure_cleans_up(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+    tmp_path: Path,
+    mocker: MockerFixture,
+):
+    work_dir = tmp_path / "shpd-update-x"
+    work_dir.mkdir()
+    mocker.patch("shepctl.tempfile.mkdtemp", return_value=str(work_dir))
+    apply = mocker.patch("bundle.update.UpdateMng.apply")
+
+    result = runner.invoke(cli, ["-y", "self", "update", "--version", "9.9.9"])
+
+    assert result.exit_code == 1
+    assert "Update failed" in result.output
+    assert not work_dir.exists()
+    apply.assert_not_called()
+
+
+@pytest.mark.shpd
+def test_cli_self_info_for_bundle(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+):
+    result = runner.invoke(cli, ["self", "info"])
+
+    assert result.exit_code == 0, result.output
+    assert "shepctl 9.9.9" in result.output
+    assert "Bundle: acme-shepherd 1.0.0" in result.output
+    assert "Update channel:" in result.output
+
+
+@pytest.mark.shpd
+def test_cli_self_info_without_bundle(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("SHPD_BUNDLE_MANIFEST", raising=False)
+
+    result = runner.invoke(cli, ["self", "info"])
+
+    assert result.exit_code == 0, result.output
+    assert "Bundle: not installed from a bundle" in result.output
+
+
+@pytest.mark.shpd
+def test_cli_update_is_scoped(shpd_conf: tuple[Path, Path], runner: CliRunner):
+    result = runner.invoke(cli, ["update", "--help"])
+
     assert result.exit_code != 0

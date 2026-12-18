@@ -7,6 +7,7 @@
 
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,33 @@ from installer.install import (
 )
 from installer.repository_manager import RepositoryManager
 from util import Util
+
+
+def test_install_wrapper_forwards_binary_version_to_sudo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, _ = get_script_completion_src()
+    wrapper = tmp_path / "scripts" / "install.sh"
+    wrapper.parent.mkdir()
+    shutil.copy2(source.parent / wrapper.name, wrapper)
+
+    for relative_path, body in {
+        "bin/uname": "echo Linux\n",
+        "bin/sudo": 'unset VER\nexec env "$@"\n',
+        ".venv/bin/python3": 'printf "%s\\n" "$VER"\n',
+    }.items():
+        executable = tmp_path / relative_path
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"), prepend=os.pathsep)
+    monkeypatch.setenv("VER", "1.2.0")
+
+    result = subprocess.check_output(
+        ["bash", str(wrapper), "-m", "binary", "install"], text=True
+    )
+
+    assert result.strip() == "1.2.0"
 
 
 class TestInstallScript:
@@ -698,3 +726,32 @@ class TestInstallScript:
 
 if __name__ == "__main__":
     pytest.main(["-xvs", __file__])
+
+
+@patch("util.Util.is_root", return_value=True)
+@patch("installer.install.install_shepctl")
+def test_cli_install_records_bundle_manifest(
+    mock_install_shepctl: MagicMock,
+    mock_is_root: MagicMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from click.testing import CliRunner
+
+    install_dir = tmp_path / "opt"
+    install_dir.mkdir()
+    monkeypatch.setattr(install, "install_shepctl_dir", install_dir)
+    manifest = tmp_path / "bundle.yaml"
+    manifest.write_text("name: acme\n")
+    manifest.chmod(0o600)
+
+    result = CliRunner().invoke(
+        install.cli,
+        ["-m", "source", "install", "--bundle-manifest", str(manifest)],
+    )
+
+    assert result.exit_code == 0, result.output
+    mock_install_shepctl.assert_called_once()
+    recorded = install_dir / "bundle.yaml"
+    assert recorded.read_text() == "name: acme\n"
+    assert recorded.stat().st_mode & 0o777 == 0o644

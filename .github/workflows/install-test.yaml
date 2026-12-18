@@ -46,3 +46,53 @@ jobs:
           test ! -d /opt/shepctl
           test ! -f /usr/local/bin/shepctl
           ! command -v shepctl
+
+  bundle-install-test:
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Set up Git repository
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v3
+        with:
+          python-version: "3.12"
+
+      - name: Build two bundles into a local channel
+        run: |
+          python3 -m pip install pyyaml packaging
+          CHANNEL_DIR="$RUNNER_TEMP/channel"
+          tar -czf "$RUNNER_TEMP/hello-plugin.tar.gz" \
+            -C examples/plugins hello-plugin
+          for v in 1.0.0 1.1.0; do
+            PYTHONPATH=src python3 -m bundle.build --name demo --version "$v" \
+              --channel "file://$CHANNEL_DIR" \
+              --plugin "$RUNNER_TEMP/hello-plugin.tar.gz" \
+              --out "$CHANNEL_DIR/$v"
+          done
+          echo 1.1.0 > "$CHANNEL_DIR/LATEST"
+          echo "CHANNEL_DIR=$CHANNEL_DIR" >> "$GITHUB_ENV"
+
+      - name: Install bundle 1.0.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          tar -xzf "$CHANNEL_DIR/1.0.0/demo-1.0.0.tar.gz" -C "$RUNNER_TEMP/work"
+          "$RUNNER_TEMP/work/demo-1.0.0/install.sh" --skip-deps install
+          shepctl plugin list | grep hello-plugin
+          grep -q 'version: 1.0.0' /opt/shepctl/bundle.yaml
+
+      - name: Update to bundle 1.1.0
+        run: |
+          shepctl self update --check | grep 'Update available'
+          shepctl -y self update
+          grep -q 'version: 1.1.0' /opt/shepctl/bundle.yaml
+          shepctl self update | grep 'Already up to date'
+          shepctl plugin list | grep hello-plugin
+
+      - name: Uninstall bundle
+        run: |
+          "$RUNNER_TEMP/work/demo-1.0.0/install.sh" --purge uninstall
+          test ! -d /opt/shepctl
+          ! command -v shepctl
+          test ! -d "$HOME/shpd/plugins/hello-plugin"

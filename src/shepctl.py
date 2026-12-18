@@ -10,12 +10,22 @@ import builtins
 import functools
 import logging
 import os
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 import click
 import yaml
+from packaging.version import Version
 
+from bundle.update import (
+    TMPDIR_PREFIX,
+    UpdateError,
+    UpdateMng,
+    find_installed_manifest,
+)
 from completion import CompletionMng
 from config import ConfigMng, EnvironmentCfg
 from config.config import RemoteCfg
@@ -273,7 +283,9 @@ def cli(
     }
 
     if ctx.obj is None:
-        load_runtime_plugins = ctx.invoked_subcommand != "plugin"
+        # Plugin administration and self-maintenance must keep working when
+        # a plugin is broken, so they skip external plugin imports.
+        load_runtime_plugins = ctx.invoked_subcommand not in ("plugin", "self")
         preloaded_runtime = ctx.meta.get("plugin_runtime_mng")
         if preloaded_runtime is None:
             ctx.obj = ShepherdMng(
@@ -1209,6 +1221,133 @@ def disable_plugin(shepherd: ShepherdMng, plugin_id: str):
 def remove_plugin(shepherd: ShepherdMng, plugin_id: str):
     """Remove one installed plugin."""
     shepherd.pluginMng.remove_plugin(plugin_id)
+
+
+# =====================================================
+# SELF
+# =====================================================
+@cli.group(name="self", cls=PluginScopeGroup)
+def self_scope():
+    """Inspect and update this Shepherd installation."""
+    pass
+
+
+@self_scope.command(name="info")
+@click.pass_obj
+def self_info(shepherd: ShepherdMng):
+    """Show this Shepherd installation's version and bundle details."""
+    manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
+    if manifest_path is None:
+        Util.print(
+            f"{shepherd.configMng.constants.APP_NAME} "
+            f"{shepherd.configMng.constants.APP_VERSION}"
+        )
+        Util.print("Bundle: not installed from a bundle")
+        return
+
+    try:
+        mng = UpdateMng(manifest_path)
+    except UpdateError as e:
+        Util.print_error_and_die(f"Cannot read bundle manifest: {e}")
+        return
+
+    bundle = mng.manifest
+    Util.print(f"{shepherd.configMng.constants.APP_NAME} {bundle.core_version}")
+    Util.print(f"Bundle: {bundle.name} {bundle.version}")
+    Util.print(f"Update channel: {bundle.channel}")
+
+
+@self_scope.command(name="update")
+@click.option(
+    "--check",
+    "check_only",
+    is_flag=True,
+    help="Only report whether a newer bundle is available.",
+)
+@click.option(
+    "--version",
+    "target_version",
+    default=None,
+    help="Install this bundle version instead of the latest.",
+)
+@click.option(
+    "--channel",
+    default=None,
+    help="Override the update channel URL recorded at install time.",
+)
+@click.option(
+    "--force", is_flag=True, help="Reinstall even when already up to date."
+)
+@click.option(
+    "--with-deps",
+    is_flag=True,
+    help="Also re-check system dependencies (Docker, OS packages).",
+)
+@click.pass_obj
+def update(
+    shepherd: ShepherdMng,
+    check_only: bool,
+    target_version: Optional[str],
+    channel: Optional[str],
+    force: bool,
+    with_deps: bool,
+):
+    """Update this bundle installation (core + bundled plugins)."""
+    manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
+    if manifest_path is None:
+        Util.print_error_and_die(
+            "This shepctl was not installed from a bundle, so it has no "
+            "update channel. Update it with the method used to install it."
+        )
+        return
+    try:
+        mng = UpdateMng(manifest_path, channel=channel)
+        result = mng.check() if target_version is None or check_only else None
+    except UpdateError as e:
+        Util.print_error_and_die(f"Update check failed: {e}")
+        return
+
+    installed = mng.manifest.version
+    name = mng.manifest.name
+    if result is not None:
+        target = result.latest
+        already_installed = not result.available
+        Util.print(f"{name}: installed {installed}, latest {target}")
+        if Version(target) < Version(installed):
+            Util.print(
+                "The channel lists an older version. "
+                "Use --version to downgrade explicitly."
+            )
+            return
+        if check_only:
+            Util.print(
+                "Up to date." if already_installed else "Update available."
+            )
+            return
+    else:
+        assert target_version is not None
+        target = target_version
+        already_installed = target == installed
+        Util.print(f"{name}: installed {installed}, target {target}")
+
+    if already_installed and not force:
+        Util.print("Already up to date.")
+        return
+    if not shepherd.cli_flags.get("yes") and not Util.confirm(
+        f"Install {name} {target} (replaces {installed})?"
+    ):
+        Util.console.print("Aborted.", style="yellow")
+        return
+
+    work_dir = Path(tempfile.mkdtemp(prefix=TMPDIR_PREFIX))
+    try:
+        bundle_root = mng.download(target, work_dir)
+    except UpdateError as e:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        Util.print_error_and_die(f"Update failed: {e}")
+        return
+    Util.print(f"Installing {name} {target}...")
+    mng.apply(bundle_root, work_dir, ensure_deps=with_deps)
 
 
 # =====================================================

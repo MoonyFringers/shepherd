@@ -35,6 +35,7 @@ if [[ ! "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo -e "${RED}[ERROR]${RESET} Version must be in format X.Y.Z (e.g., 1.2.0)"
     exit 1
 fi
+TAG="v$NEW_VERSION"
 
 echo -e "${BLUE}[INFO]${RESET} Preparing release for version: $NEW_VERSION"
 
@@ -49,7 +50,7 @@ if ! command -v git-cliff &> /dev/null; then
     exit 1
 fi
 # Generate changelog for the specific tag, outputting to CHANGELOG.md
-git cliff --tag "$NEW_VERSION" --output "$CHANGELOG_FILE"
+git cliff --tag "$TAG" --output "$CHANGELOG_FILE"
 
 # 4. Commit Release
 echo -e "${BLUE}[INFO]${RESET} Committing release artifacts..."
@@ -57,10 +58,11 @@ git add "$VERSION_FILE" "$CHANGELOG_FILE"
 git commit -m "chore(release): prepare release $NEW_VERSION"
 
 # 5. Tagging
-echo -e "${BLUE}[INFO]${RESET} Tagging release..."
-git tag -a "$NEW_VERSION" -m "Release $NEW_VERSION"
+echo -e "${BLUE}[INFO]${RESET} Tagging release $TAG..."
+git tag -a "$TAG" -m "Release $TAG"
 
 echo -e "${GREEN}[SUCCESS]${RESET} Release prepared successfully!"
 echo "Next steps:"
 echo "  1. Review the changes: git show HEAD"
-echo "  2. Push the changes and tag: git push origin main --tags"
+echo "  2. Push the changes and tag: git push origin main refs/tags/$TAG"
+echo "  3. Verify and publish the draft GitHub release"

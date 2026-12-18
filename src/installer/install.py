@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 import click
 
+from bundle.manifest import BUNDLE_MANIFEST_FILE
 from installer.repository_manager import RepositoryManager
 from util import Util, constants
 
@@ -83,8 +84,17 @@ def cli(
 
 
 @cli.command()
+@click.option(
+    "--bundle-manifest",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "bundle.yaml to record in the install dir "
+        "(enables `shepctl self update`)."
+    ),
+)
 @click.pass_context
-def install(ctx: click.Context) -> None:
+def install(ctx: click.Context, bundle_manifest: Optional[Path]) -> None:
     """Install shepctl."""
     os_info = Util.get_os_info()
     if os_info.system != "darwin" and not Util.is_root():
@@ -96,6 +106,8 @@ def install(ctx: click.Context) -> None:
     install_method = ctx.obj["install_method"]
 
     install_shepctl()  # Use the patchable alias
+    if bundle_manifest is not None:
+        install_bundle_manifest(bundle_manifest, install_shepctl_dir)
 
 
 @cli.command()
@@ -151,6 +163,15 @@ def install_binary() -> None:
             f"[bold blue]Creating symlink in {symlink_dir}...[/bold blue]"
         )
         os.symlink(f"{install_shepctl_dir}/shepctl", symlink_path)
+
+
+def install_bundle_manifest(manifest: Path, install_dir: Path) -> None:
+    """Record the bundle descriptor next to `shepctl.py` so the installed
+    tool knows its bundle name, version and update channel."""
+    dest = install_dir / BUNDLE_MANIFEST_FILE
+    shutil.copyfile(manifest, dest)
+    dest.chmod(0o644)
+    Util.console.print(f"Bundle manifest recorded in {dest}.", style="blue")
 
 
 def manage_dependencies() -> None:

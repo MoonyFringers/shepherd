@@ -34,7 +34,7 @@ This script will:
 2. Generate/Update `CHANGELOG.md` using `git-cliff` configuration from
    `cliff.toml`.
 3. Create a commit: `chore(release): prepare release 1.2.0`.
-4. Create a git tag: `1.2.0`.
+4. Create an annotated git tag: `v1.2.0`.
 
 ### 2. Verify
 
@@ -54,11 +54,13 @@ Check that:
 Once satisfied, push the commit and the tag to the upstream repository.
 
 ```bash
-git push origin main --tags
+git push origin main refs/tags/v1.2.0
 ```
 
-This action will trigger the CI/CD pipeline (GitHub Actions) defined in
-`.github/workflows/release.yaml`.
+Pushing the `v`-prefixed tag triggers `.github/workflows/release.yaml`.
+The workflow builds the Linux tarball and attaches it to a draft prerelease.
+Verify that `shepctl-1.2.0.tar.gz` is attached, then publish the draft on
+GitHub to make the asset available to users.
 
 ## Manual Process (Fallback)
 
@@ -69,7 +71,7 @@ If the script fails or you need manual control:
 2. **Generate Changelog**:
 
    ```bash
-   git cliff --tag 1.2.0 --output CHANGELOG.md
+   git cliff --tag v1.2.0 --output CHANGELOG.md
    ```
 
 3. **Commit**:
@@ -82,11 +84,13 @@ If the script fails or you need manual control:
 4. **Tag**:
 
    ```bash
-   git tag -a 1.2.0 -m "Release 1.2.0"
+   git tag -a v1.2.0 -m "Release v1.2.0"
    ```
 
 5. **Push**:
 
    ```bash
-   git push origin main --tags
+   git push origin main refs/tags/v1.2.0
    ```
+
+6. **Publish**: Verify the attached Linux tarball and publish the draft.
