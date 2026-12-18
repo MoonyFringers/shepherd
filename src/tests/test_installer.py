@@ -698,3 +698,32 @@ class TestInstallScript:
 
 if __name__ == "__main__":
     pytest.main(["-xvs", __file__])
+
+
+@patch("util.Util.is_root", return_value=True)
+@patch("installer.install.install_shepctl")
+def test_cli_install_records_bundle_manifest(
+    mock_install_shepctl: MagicMock,
+    mock_is_root: MagicMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from click.testing import CliRunner
+
+    install_dir = tmp_path / "opt"
+    install_dir.mkdir()
+    monkeypatch.setattr(install, "install_shepctl_dir", install_dir)
+    manifest = tmp_path / "bundle.yaml"
+    manifest.write_text("name: acme\n")
+    manifest.chmod(0o600)
+
+    result = CliRunner().invoke(
+        install.cli,
+        ["-m", "source", "install", "--bundle-manifest", str(manifest)],
+    )
+
+    assert result.exit_code == 0, result.output
+    mock_install_shepctl.assert_called_once()
+    recorded = install_dir / "bundle.yaml"
+    assert recorded.read_text() == "name: acme\n"
+    assert recorded.stat().st_mode & 0o777 == 0o644

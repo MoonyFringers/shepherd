@@ -16,6 +16,51 @@ VER=0.0.0 sh -c "$(curl -sfL https://raw.githubusercontent.com/MoonyFringers/she
 
 > Replace `0.0.0` with the desired version.
 
+## Bundles and updates
+
+A **bundle** ships core together with one or more plugins as a single
+artifact. You install it once and keep it current with `shepctl update`.
+Organizations that distribute Shepherd with their own plugins build and
+host bundles on their own servers (see
+[ADR-0010](decisions/0010-distribution-bundles-and-self-update.md)).
+
+### Installing a bundle
+
+Run as your regular user (it uses sudo for the system-wide part):
+
+```bash
+tar -xzf <name>-<version>.tar.gz
+<name>-<version>/install.sh install   # --skip-deps: no Docker/OS packages
+```
+
+This installs core into `/opt/shepctl` (as `-m source` does), records the
+bundle's `bundle.yaml` there, and installs or upgrades the bundled plugins
+for your user with `shepctl plugin install --force`. Existing plugin
+`enabled` flags and `config` values are kept.
+
+`install.sh uninstall` removes core and keeps your config, environments
+and plugins. Add `--purge` to also remove the bundled plugins.
+
+### Updating
+
+```bash
+shepctl update --check   # installed vs latest version
+shepctl update           # download, verify, reinstall core + plugins
+```
+
+### Building and publishing a bundle
+
+```bash
+PYTHONPATH=src python3 -m bundle.build \
+  --name acme-shepherd --version 1.0.0 \
+  --channel https://downloads.example.com/acme-shepherd \
+  --plugin acme-plugin-1.0.0.tar.gz --out dist
+```
+
+Publish `dist/acme-shepherd-1.0.0.tar.gz` and its `.sha256` under
+`<channel>/1.0.0/`. Then write `1.0.0` to `<channel>/LATEST`. A channel
+can be any `ftp://`, `http(s)://` or `file://` URL.
+
 ## Development Installation (From Source)
 
 ### Prerequisites

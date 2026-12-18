@@ -10,12 +10,21 @@ import builtins
 import functools
 import logging
 import os
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 import click
 import yaml
 
+from bundle.update import (
+    TMPDIR_PREFIX,
+    UpdateError,
+    UpdateMng,
+    find_installed_manifest,
+)
 from completion import CompletionMng
 from config import ConfigMng, EnvironmentCfg
 from config.config import RemoteCfg
@@ -273,7 +282,12 @@ def cli(
     }
 
     if ctx.obj is None:
-        load_runtime_plugins = ctx.invoked_subcommand != "plugin"
+        # `plugin` and `update` must keep working when a plugin is broken
+        # (they are how you fix it), so they skip external plugin imports.
+        load_runtime_plugins = ctx.invoked_subcommand not in (
+            "plugin",
+            "update",
+        )
         preloaded_runtime = ctx.meta.get("plugin_runtime_mng")
         if preloaded_runtime is None:
             ctx.obj = ShepherdMng(
@@ -1209,6 +1223,88 @@ def disable_plugin(shepherd: ShepherdMng, plugin_id: str):
 def remove_plugin(shepherd: ShepherdMng, plugin_id: str):
     """Remove one installed plugin."""
     shepherd.pluginMng.remove_plugin(plugin_id)
+
+
+# =====================================================
+# UPDATE
+# =====================================================
+@cli.command(name="update")
+@click.option(
+    "--check",
+    "check_only",
+    is_flag=True,
+    help="Only report whether a newer bundle is available.",
+)
+@click.option(
+    "--version",
+    "target_version",
+    default=None,
+    help="Install this bundle version instead of the latest.",
+)
+@click.option(
+    "--channel",
+    default=None,
+    help="Override the update channel URL recorded at install time.",
+)
+@click.option(
+    "--force", is_flag=True, help="Reinstall even when already up to date."
+)
+@click.option(
+    "--with-deps",
+    is_flag=True,
+    help="Also re-check system dependencies (Docker, OS packages).",
+)
+@click.pass_obj
+def update(
+    shepherd: ShepherdMng,
+    check_only: bool,
+    target_version: Optional[str],
+    channel: Optional[str],
+    force: bool,
+    with_deps: bool,
+):
+    """Update a bundle installation (core + bundled plugins)."""
+    manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
+    if manifest_path is None:
+        Util.print_error_and_die(
+            "This shepctl was not installed from a bundle, so it has no "
+            "update channel. Update it with the method used to install it."
+        )
+        return
+    try:
+        mng = UpdateMng(manifest_path, channel=channel)
+        result = mng.check()
+    except UpdateError as e:
+        Util.print_error_and_die(f"Update check failed: {e}")
+        return
+
+    Util.print(
+        f"{result.name}: installed {result.installed}, "
+        f"latest {result.latest}"
+    )
+    if check_only:
+        Util.print("Update available." if result.available else "Up to date.")
+        return
+
+    target = target_version or result.latest
+    if target == result.installed and not force:
+        Util.print("Already up to date.")
+        return
+    if not shepherd.cli_flags.get("yes") and not Util.confirm(
+        f"Install {result.name} {target} (replaces {result.installed})?"
+    ):
+        Util.console.print("Aborted.", style="yellow")
+        return
+
+    work_dir = Path(tempfile.mkdtemp(prefix=TMPDIR_PREFIX))
+    try:
+        bundle_root = mng.download(target, work_dir)
+    except UpdateError as e:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        Util.print_error_and_die(f"Update failed: {e}")
+        return
+    Util.print(f"Installing {result.name} {target}...")
+    mng.apply(bundle_root, work_dir, ensure_deps=with_deps)
 
 
 # =====================================================

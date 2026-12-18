@@ -19,6 +19,7 @@ Top-level scopes currently available:
 - `plugin`
 - `probe`
 - `svc`
+- `update`
 
 ## Commands
 
@@ -199,6 +200,27 @@ Disable one installed plugin in the persisted inventory.
 
 Remove one installed plugin from both the persisted inventory and the managed
 plugin root.
+
+### `update`
+
+Update a bundle installation (core plus bundled plugins) from the channel
+recorded when the bundle was installed. Only available for installations
+made from a bundle; see [Bundles and updates](install.md#bundles-and-updates).
+Runtime plugins are not loaded, so `update` also works when a plugin is
+broken.
+
+Options:
+
+- `--check`: only report the installed and latest versions
+- `--version VERSION`: install this bundle version instead of the latest
+  (also allows downgrades)
+- `--channel URL`: override the recorded channel URL
+- `--force`: reinstall even when already up to date
+- `--with-deps`: also re-check system dependencies (Docker, OS packages)
+
+`update` asks for confirmation unless `-y` is given. It verifies the
+bundle's sha256, then replaces itself with the new bundle's `install.sh`,
+which may prompt for your sudo password.
 
 ### `svc`
 
