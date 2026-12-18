@@ -70,7 +70,11 @@ Other remote management commands:
 shepctl remote list
 
 # Inspect snapshots available for an env on a remote
-shepctl remote get <env-tag> [--remote=<name>]
+shepctl remote get [env-tag] [--remote=<name>]
+
+# Delete every snapshot of an env (or a single one) from a remote;
+# the local env is untouched. Chunks are reclaimed by a later prune.
+shepctl [-y] remote drop [env-tag] [--remote=<name>] [--snapshot-id=<id>]
 
 # Remove orphan chunks (chunks not referenced by any manifest)
 shepctl remote prune [--remote=<name>] [--dry-run]
@@ -86,15 +90,33 @@ shepctl remote delete <name>
 shepctl env push [env-tag] [--remote=<name>] \
     [--set-tracking-remote] [--labels=k=v ...]
 
-# First-time download — env not yet registered locally
-shepctl env pull [env-tag] [--remote=<name>] [--snapshot-id=<id>]
+# Restore an env from a remote snapshot (see `shepctl remote envs`):
+# creates it if unknown locally, hydrates it if dehydrated; an env with
+# local data is only overwritten with --replace
+shepctl [-y] env pull [env-tag] [--remote=<name>] [--snapshot-id=<id>] \
+    [--replace]
 
 # Restore data for an already-registered dehydrated env
 shepctl env hydrate [env-tag] [--remote=<name>] [--snapshot-id=<id>]
 
 # Strip local data, keep config entry (inverse of hydrate)
 shepctl env dehydrate [env-tag]
+
 ```
+
+`env pull --replace` asks for confirmation (skip with `-y`), stops the env
+if it is running, downloads the snapshot into a temporary directory and
+only then swaps it in for the local data and volumes, so a failed download
+leaves the env untouched. The env config is taken from the snapshot, but
+the checkout state and the env's local `config` overrides
+(`shepctl env config set`) are kept on top of it.
+
+Shell completion suggests remote env names for `env pull`, registered
+remotes for `--remote`, and the snapshot ids of the named env — or, if none
+is typed yet, of the checked-out env — for `--snapshot-id` (env names and
+snapshot ids are read from the default remote). Snapshot ids
+contain `:`; the bash completion script handles that when the
+bash-completion package is loaded.
 
 What a snapshot contains:
 
@@ -123,7 +145,8 @@ State transitions:
 ```text
 [remote snapshot]
       │
-      │  env pull    (env unknown locally → creates config + data)
+      │  env pull    (env unknown locally → creates config + data;
+      │               --replace overwrites an existing env)
       ▼
 [local, hydrated] ──── env dehydrate ────► [local, dehydrated]
       ▲                                             │

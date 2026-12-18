@@ -1510,6 +1510,7 @@ def test_completion_remote_verbs(
         "envs",
         "get",
         "prune",
+        "drop",
     ]
 
 
@@ -1723,3 +1724,190 @@ def test_completion_remote_prune_flags(
     completions = sm.completionMng.get_completions(["remote", "prune", "-"])
     assert "--remote" in completions
     assert "--dry-run" in completions
+
+
+@pytest.mark.compl
+def test_completion_remote_drop_env_names_and_flags(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    mocker: MockerFixture,
+) -> None:
+    """'remote drop' completes remote env names and its own flags."""
+    from config.config import RemoteCfg
+    from storage.snapshot import IndexCatalogue, IndexCatalogueEntry
+
+    sm = _remote_sm(shpd_conf)
+    fake_cfg = RemoteCfg(
+        name="ftp-prod", type="ftp", host="h", user="u", root_path="/"
+    )
+    entry = IndexCatalogueEntry(
+        latest_snapshot="snap-1",
+        snapshot_count=1,
+        last_backup="2026-01-01T00:00:00Z",
+        labels=[],
+        total_size_bytes=0,
+        stored_size_bytes=0,
+    )
+    mocker.patch.object(
+        sm.remoteMng,
+        "list_envs",
+        return_value=(
+            fake_cfg,
+            IndexCatalogue(
+                updated_at="2026-01-01T00:00:00Z",
+                environments={"my-env": entry},
+            ),
+        ),
+    )
+
+    assert sm.completionMng.get_completions(["remote", "drop"]) == ["my-env"]
+    flags = sm.completionMng.get_completions(["remote", "drop", "my-env", "-"])
+    assert "--remote" in flags
+    assert "--snapshot-id" in flags
+
+
+def _mock_remote_contents(
+    sm: "ShepherdMng",
+    mocker: MockerFixture,
+    env_names: list[str],
+    snapshot_ids: list[str],
+) -> None:
+    from config.config import RemoteCfg
+    from storage.snapshot import (
+        IndexCatalogue,
+        IndexCatalogueEntry,
+        SnapshotManifest,
+    )
+
+    cfg = RemoteCfg(name="ftp-prod", type="ftp", host="h", root_path="/")
+    entry = IndexCatalogueEntry(
+        latest_snapshot="",
+        snapshot_count=1,
+        last_backup="2026-01-01T00:00:00Z",
+        labels=[],
+        total_size_bytes=0,
+        stored_size_bytes=0,
+    )
+    mocker.patch.object(
+        sm.remoteMng,
+        "list_envs",
+        return_value=(
+            cfg,
+            IndexCatalogue(
+                updated_at="2026-01-01T00:00:00Z",
+                environments={name: entry for name in env_names},
+            ),
+        ),
+    )
+    manifests = [
+        SnapshotManifest(
+            snapshot_id=sid,
+            environment="x",
+            shepherd_version="0",
+            created_at="2026-01-01T00:00:00Z",
+            chunks=[],
+            chunk_count=0,
+            total_size_bytes=0,
+            stored_size_bytes=0,
+        )
+        for sid in snapshot_ids
+    ]
+    mocker.patch.object(
+        sm.remoteMng, "list_snapshots", return_value=(cfg, manifests)
+    )
+
+
+@pytest.mark.compl
+def test_completion_pull_offers_remote_envs(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    mocker: MockerFixture,
+) -> None:
+    """'env pull' suggests the remote's envs (local ones too: they can be
+    replaced); flags once one is chosen."""
+    sm = _remote_sm(shpd_conf)
+    _mock_remote_contents(sm, mocker, ["test-1", "remote-only"], [])
+
+    assert sm.completionMng.get_completions(["env", "pull"]) == [
+        "test-1",
+        "remote-only",
+    ]
+    assert sm.completionMng.get_completions(
+        ["env", "pull", "remote-only", ""]
+    ) == ["--remote", "--snapshot-id", "--replace"]
+
+
+@pytest.mark.compl
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["env", "pull", "e", "--snapshot-id"],
+        ["env", "hydrate", "e", "--snapshot-id"],
+        ["remote", "drop", "e", "--snapshot-id"],
+    ],
+)
+def test_completion_snapshot_id_values(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    mocker: MockerFixture,
+    args: list[str],
+) -> None:
+    """'--snapshot-id' completes the env's snapshot ids, prefix-filtered."""
+    sm = _remote_sm(shpd_conf)
+    ids = ["2026-02-01T00:00:00Z-bbbbbb", "2026-01-01T00:00:00Z-aaaaaa"]
+    _mock_remote_contents(sm, mocker, ["e"], ids)
+
+    assert sm.completionMng.get_completions(args) == ids
+    assert sm.completionMng.get_completions(args + ["2026-01"]) == [ids[1]]
+    sm.remoteMng.list_snapshots.assert_called_with("e")  # type: ignore[attr-defined]
+
+
+@pytest.mark.compl
+@pytest.mark.parametrize("verb", ["push", "pull", "hydrate"])
+def test_completion_env_remote_option_value(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    mocker: MockerFixture,
+    verb: str,
+) -> None:
+    """'env push|pull|hydrate --remote' completes registered remotes."""
+    sm = _remote_sm(shpd_conf)
+    assert sm.completionMng.get_completions(["env", verb, "--remote"]) == [
+        "ftp-prod",
+        "sftp-backup",
+    ]
+    assert sm.completionMng.get_completions(
+        ["env", verb, "--remote", "sf"]
+    ) == ["sftp-backup"]
+
+
+@pytest.mark.compl
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["env", "pull", "--snapshot-id"],
+        ["env", "hydrate", "--snapshot-id"],
+        ["remote", "drop", "--snapshot-id"],
+    ],
+)
+def test_completion_snapshot_id_defaults_to_checked_out_env(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    mocker: MockerFixture,
+    args: list[str],
+) -> None:
+    """With no env name typed, '--snapshot-id' completes the snapshots of
+    the checked-out env, and nothing when no env is checked out."""
+    from config import ConfigMng
+
+    sm = _remote_sm(shpd_conf)
+    ids = ["2026-01-01T00:00:00Z-aaaaaa"]
+    _mock_remote_contents(sm, mocker, ["test-1"], ids)
+    active = sm.configMng.get_active_environment()
+    assert active is not None
+
+    assert sm.completionMng.get_completions(args) == ids
+    sm.remoteMng.list_snapshots.assert_called_with(active.tag)  # type: ignore[attr-defined]
+
+    mocker.patch.object(ConfigMng, "get_active_environment", return_value=None)
+    assert sm.completionMng.get_completions(args) == []

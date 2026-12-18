@@ -137,6 +137,7 @@ def test_run_pull_non_terminal_delegates_to_mng_pull() -> None:
         remote_name="prod",
         snapshot_id="snap-1",
         environment_mng=env_mng,
+        replace=True,
     )
 
     mng.pull.assert_called_once_with(
@@ -144,6 +145,7 @@ def test_run_pull_non_terminal_delegates_to_mng_pull() -> None:
         remote_name="prod",
         snapshot_id="snap-1",
         environment_mng=env_mng,
+        replace=True,
     )
 
 
@@ -335,6 +337,7 @@ def test_run_pull_terminal_invokes_hooks_and_prints_summary(
         snapshot_id: str | None = None,
         restore_hooks: RestoreHooks | None = None,
         environment_mng: object = None,
+        replace: bool = False,
     ) -> None:
         if restore_hooks:
             restore_hooks.on_manifest(3, "snap-xyz")
@@ -382,6 +385,7 @@ def test_run_pull_terminal_on_chunk_before_manifest_is_safe(
         snapshot_id: str | None = None,
         restore_hooks: RestoreHooks | None = None,
         environment_mng: object = None,
+        replace: bool = False,
     ) -> None:
         if restore_hooks:
             # call on_chunk before on_manifest — task_holder is still empty

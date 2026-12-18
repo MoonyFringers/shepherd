@@ -6,9 +6,10 @@
 # Commercial: see LICENSE-COMMERCIAL or contact licensing@moonyfringers.net.
 
 
-from typing import Any, override
+from typing import Any, Optional, override
 
 from completion.completion_mng import AbstractCompletionMng
+from completion.completion_remote import CompletionRemoteMng
 from config import ConfigMng
 
 
@@ -20,9 +21,21 @@ class CompletionEnvMng(AbstractCompletionMng):
     on command-local arguments only.
     """
 
-    def __init__(self, cli_flags: dict[str, Any], configMng: ConfigMng):
+    def __init__(
+        self,
+        cli_flags: dict[str, Any],
+        configMng: ConfigMng,
+        remoteCompleter: Optional[CompletionRemoteMng] = None,
+    ):
         self.cli_flags = cli_flags
         self.configMng = configMng
+        self.remoteCompleter = remoteCompleter
+
+    def _remote_option_value(self, args: list[str]) -> Optional[list[str]]:
+        """Pending ``--remote``/``--snapshot-id`` value, else ``None``."""
+        if self.remoteCompleter is None:
+            return None
+        return self.remoteCompleter.complete_option_value(args)
 
     @override
     def get_completions_impl(self, args: list[str]) -> list[str]:
@@ -128,6 +141,8 @@ class CompletionEnvMng(AbstractCompletionMng):
         return []
 
     def get_push_completions(self, args: list[str]) -> list[str]:
+        if (value := self._remote_option_value(args)) is not None:
+            return value
         if not self.is_src_env_tag_chosen(args):
             return [
                 env.tag
@@ -146,9 +161,19 @@ class CompletionEnvMng(AbstractCompletionMng):
         return []
 
     def get_pull_completions(self, args: list[str]) -> list[str]:
-        return []
+        """Env names available on the remote."""
+        if (value := self._remote_option_value(args)) is not None:
+            return value
+        if self.remoteCompleter is None:
+            return []
+        remote_envs = self.remoteCompleter.remote_env_names()
+        if args and args[0] in remote_envs:
+            return []
+        return remote_envs
 
     def get_hydrate_completions(self, args: list[str]) -> list[str]:
+        if (value := self._remote_option_value(args)) is not None:
+            return value
         if not self.is_src_env_tag_chosen(args):
             return [
                 env.tag

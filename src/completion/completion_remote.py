@@ -44,7 +44,7 @@ class CompletionRemoteMng(AbstractCompletionMng):
                 return self._complete_remote_name(args[2:])
             case "envs":
                 return self._complete_remote_option(args[2:])
-            case "get":
+            case "get" | "drop":
                 return self._complete_get(args[2:])
             case "prune":
                 # No positional arguments; --remote and --dry-run are served
@@ -97,6 +97,55 @@ class CompletionRemoteMng(AbstractCompletionMng):
             return self._remote_names(prefix=args[-1])
         return []
 
+    def complete_option_value(self, args: list[str]) -> Optional[list[str]]:
+        """Complete a pending ``--remote`` / ``--snapshot-id`` value.
+
+        *args* are command-local; the dynamic-option fallback in
+        :class:`~completion.completion.CompletionMng` appends the option
+        token (and any partial value) at the tail. ``--snapshot-id`` values
+        are the snapshots, on the default remote, of the first positional
+        (the env name) or else of the checked-out env. Returns ``None``
+        when no such value is pending.
+        """
+        options = ("--remote", "--snapshot-id")
+        if args and args[-1] in options:
+            option, prefix, head = args[-1], "", args[:-1]
+        elif len(args) >= 2 and args[-2] in options:
+            option, prefix, head = args[-2], args[-1], args[:-2]
+        else:
+            return None
+        if option == "--remote":
+            return self._remote_names(prefix=prefix)
+        positional = [a for a in head if not a.startswith("-")]
+        if positional:
+            env_name = positional[0]
+        else:
+            active = self.configMng.get_active_environment()
+            if active is None:
+                return []
+            env_name = active.tag
+        return self._snapshot_ids(env_name, prefix=prefix)
+
+    def remote_env_names(self, prefix: str = "") -> list[str]:
+        """Environment names on the default remote (``[]`` on error)."""
+        return self._env_names(prefix=prefix)
+
+    def _snapshot_ids(self, env_name: str, prefix: str = "") -> list[str]:
+        """Snapshot ids of *env_name* on the default remote, newest first.
+
+        Falls back to ``[]`` on any error, like :meth:`_env_names`.
+        """
+        if self.remoteMng is None:
+            return []
+        try:
+            _, manifests = self.remoteMng.list_snapshots(env_name)
+        except Exception as exc:
+            logging.debug("remote completion: snapshot lookup failed: %s", exc)
+            return []
+        return [
+            m.snapshot_id for m in manifests if m.snapshot_id.startswith(prefix)
+        ]
+
     def _complete_get(self, args: list[str]) -> list[str]:
         """Complete arguments for ``remote get``.
 
@@ -106,12 +155,9 @@ class CompletionRemoteMng(AbstractCompletionMng):
         2. Otherwise complete the ENV_NAME positional from the default
            remote's index catalogue.
         """
-        # --remote value completion
-        if args and (
-            args[-1] == "--remote"
-            or (len(args) >= 2 and args[-2] == "--remote")
-        ):
-            return self._complete_remote_option(args)
+        value = self.complete_option_value(args)
+        if value is not None:
+            return value
 
         # ENV_NAME positional — --remote <val> pairs are already stripped from
         # args by CompletionMng._parse_args; remaining "-" tokens are flags

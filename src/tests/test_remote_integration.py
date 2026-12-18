@@ -323,7 +323,7 @@ def test_pull_fails_if_env_already_registered(
         existing_env_cfg=_make_env_cfg(),
     )
 
-    with pytest.raises(click.UsageError):
+    with pytest.raises(click.UsageError, match="env pull my-env --replace"):
         pull_mng.pull("my-env", remote_name="test-ftp")
 
 
@@ -516,6 +516,207 @@ def test_pull_legacy_manifest_without_env_config(
     assert saved.tracking_remote == "test-ftp"
     pull_env_mng.get_environment_from_cfg.assert_not_called()
     assert (tmp_path / "fresh" / "my-env" / "f.txt").exists()
+
+
+def _pushed_env(
+    fake: FakeRemoteBackend, tmp_path: pathlib.Path
+) -> tuple[pathlib.Path, EnvironmentCfg]:
+    """Push an env with one file and a ``${port}`` config value; return
+    its envs dir and config."""
+    envs = tmp_path / "envs"
+    env_dir = envs / "my-env"
+    env_dir.mkdir(parents=True)
+    (env_dir / "data.txt").write_text("snapshot")
+    env_cfg = _make_env_cfg()
+    env_cfg.config = {"port": "1", "shared": "from-snapshot"}
+    push_mng, env_mng = _make_push_mng(fake, env_cfg, str(env_dir))
+    push_mng.push("my-env", env_mng, remote_name="test-ftp")
+    return envs, env_cfg
+
+
+@pytest.mark.shpd
+def test_pull_replace_swaps_data_and_keeps_local_state(
+    fake_remote_backend: FakeRemoteBackend,
+    tmp_path: pathlib.Path,
+) -> None:
+    """--replace overwrites local data with the snapshot, takes the
+    snapshot's config but keeps checkout state and local overrides."""
+    from config.config import EntityStatus
+
+    envs, _ = _pushed_env(fake_remote_backend, tmp_path)
+    env_dir = envs / "my-env"
+    (env_dir / "data.txt").write_text("local edit")
+    (env_dir / "local-only.txt").write_text("x")
+
+    local = _make_env_cfg()
+    local.template = "local-template"
+    local.status = EntityStatus(active=True)
+    local.config = {"shared": "${local_override}", "extra": "e"}
+    mng = _make_pull_mng(fake_remote_backend, str(envs), local)
+    old_env, new_env = MagicMock(), MagicMock()
+    old_env.is_running.return_value = False
+    env_mng = MagicMock()
+    env_mng.get_environment_from_cfg.side_effect = [old_env, new_env]
+
+    mng.pull(
+        "my-env", remote_name="test-ftp", environment_mng=env_mng, replace=True
+    )
+
+    assert (env_dir / "data.txt").read_text() == "snapshot"
+    assert not (env_dir / "local-only.txt").exists()
+    assert not (envs / ".my-env.pull-tmp").exists()
+    old_env.remove_local_volumes.assert_called_once()
+    new_env.restore_local_volumes.assert_called_once()
+    saved: EnvironmentCfg = mng.configMng.add_or_set_environment.call_args[0][1]  # type: ignore[union-attr]
+    assert saved.template == "default"
+    assert saved.status.active is True
+    assert object.__getattribute__(saved, "config") == {
+        "port": "1",
+        "shared": "${local_override}",
+        "extra": "e",
+    }
+    assert saved.tracking_remote == "test-ftp"
+
+
+@pytest.mark.shpd
+def test_pull_replace_failed_download_leaves_env_untouched(
+    fake_remote_backend: FakeRemoteBackend,
+    tmp_path: pathlib.Path,
+) -> None:
+    envs, _ = _pushed_env(fake_remote_backend, tmp_path)
+    env_dir = envs / "my-env"
+    (env_dir / "data.txt").write_text("local edit")
+    for key in list(fake_remote_backend._store):
+        if key.startswith("chunks/"):
+            del fake_remote_backend._store[key]
+
+    mng = _make_pull_mng(fake_remote_backend, str(envs), _make_env_cfg())
+    old_env = MagicMock()
+    old_env.is_running.return_value = False
+    env_mng = MagicMock()
+    env_mng.get_environment_from_cfg.return_value = old_env
+
+    with pytest.raises(Exception):
+        mng.pull(
+            "my-env",
+            remote_name="test-ftp",
+            environment_mng=env_mng,
+            replace=True,
+        )
+
+    assert (env_dir / "data.txt").read_text() == "local edit"
+    assert not (envs / ".my-env.pull-tmp").exists()
+    old_env.remove_local_volumes.assert_not_called()
+    mng.configMng.add_or_set_environment.assert_not_called()  # type: ignore[union-attr]
+
+
+@pytest.mark.shpd
+def test_pull_dehydrated_env_hydrates(
+    fake_remote_backend: FakeRemoteBackend,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Without --replace, pulling a dehydrated env hydrates it."""
+    envs, _ = _pushed_env(fake_remote_backend, tmp_path)
+    import shutil
+
+    shutil.rmtree(envs / "my-env")
+    mng = _make_pull_mng(
+        fake_remote_backend, str(envs), _make_env_cfg(dehydrated=True)
+    )
+    env_mng = MagicMock()
+
+    mng.pull("my-env", remote_name="test-ftp", environment_mng=env_mng)
+
+    assert (envs / "my-env" / "data.txt").read_text() == "snapshot"
+    saved: EnvironmentCfg = mng.configMng.add_or_set_environment.call_args[0][1]  # type: ignore[union-attr]
+    assert saved.dehydrated is False
+
+
+# ---------------------------------------------------------------------------
+# drop
+# ---------------------------------------------------------------------------
+
+
+def _seed_snapshot(
+    fake: FakeRemoteBackend, env_name: str, snapshot_id: str, created: str
+) -> None:
+    manifest = SnapshotManifest(
+        snapshot_id=snapshot_id,
+        environment=env_name,
+        shepherd_version="0.0.0-test",
+        created_at=created,
+        chunks=["aa" * 32],
+        chunk_count=1,
+        total_size_bytes=10,
+        stored_size_bytes=5,
+    )
+    fake._store[RemoteBackend.snapshot_path(env_name, snapshot_id)] = (
+        json.dumps(manifest.to_dict()).encode()
+    )
+
+
+@pytest.mark.shpd
+def test_drop_single_snapshot_repoints_latest_and_index(
+    fake_remote_backend: FakeRemoteBackend,
+) -> None:
+    """Dropping the newest snapshot repoints latest/index at the next one
+    and leaves chunks for prune."""
+    _seed_prune_backend(fake_remote_backend, "my-env", ["aa" * 32], [])
+    _seed_snapshot(fake_remote_backend, "my-env", "old", "2026-01-01T00:00:00Z")
+    _seed_snapshot(fake_remote_backend, "my-env", "new", "2026-02-01T00:00:00Z")
+    first = [
+        k
+        for k in fake_remote_backend._store
+        if k.startswith("envs/my-env/snapshots/")
+        and not k.endswith(("/old.json", "/new.json"))
+    ][0]
+    fake_remote_backend.delete(first)
+
+    mng = _make_prune_mng(fake_remote_backend)
+    mng.drop("my-env", remote_name="test-ftp", snapshot_id="new")
+
+    store = fake_remote_backend._store
+    assert RemoteBackend.snapshot_path("my-env", "new") not in store
+    assert RemoteBackend.snapshot_path("my-env", "old") in store
+    latest = json.loads(store[RemoteBackend.latest_path("my-env")])
+    assert latest["snapshot_id"] == "old"
+    entry = IndexCatalogue.from_dict(
+        json.loads(store[RemoteBackend.index_path()])
+    ).environments["my-env"]
+    assert entry.latest_snapshot == "old"
+    assert entry.snapshot_count == 1
+    assert RemoteBackend.chunk_path("aa" * 32) in store
+
+
+@pytest.mark.shpd
+def test_drop_whole_env_removes_pointer_and_index_entry(
+    fake_remote_backend: FakeRemoteBackend,
+) -> None:
+    _seed_prune_backend(fake_remote_backend, "my-env", ["aa" * 32], [])
+    _seed_prune_backend(fake_remote_backend, "keep", ["bb" * 32], [])
+
+    mng = _make_prune_mng(fake_remote_backend)
+    mng.drop("my-env", remote_name="test-ftp")
+
+    store = fake_remote_backend._store
+    assert not any(k.startswith("envs/my-env/") for k in store)
+    envs = IndexCatalogue.from_dict(
+        json.loads(store[RemoteBackend.index_path()])
+    ).environments
+    assert "my-env" not in envs
+
+
+@pytest.mark.shpd
+def test_drop_unknown_env_or_snapshot_raises(
+    fake_remote_backend: FakeRemoteBackend,
+) -> None:
+    _seed_prune_backend(fake_remote_backend, "my-env", ["aa" * 32], [])
+    mng = _make_prune_mng(fake_remote_backend)
+
+    with pytest.raises(click.UsageError, match="not found on remote"):
+        mng.drop("nope", remote_name="test-ftp")
+    with pytest.raises(click.UsageError, match="Snapshot 'nope'"):
+        mng.drop("my-env", remote_name="test-ftp", snapshot_id="nope")
 
 
 # ---------------------------------------------------------------------------

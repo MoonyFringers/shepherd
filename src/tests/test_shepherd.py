@@ -1586,6 +1586,104 @@ def _setup_remote(shpd_conf: tuple[Path, Path]) -> Path:
 
 
 @pytest.mark.shpd
+def test_cli_env_pull_defaults_to_active_env(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    """'env pull' without ENV_TAG targets the checked-out env."""
+    from remote import RemoteMng
+
+    _setup_remote(shpd_conf)
+    mock_pull = mocker.patch.object(RemoteMng, "pull")
+
+    result = runner.invoke(cli, ["env", "pull", "--snapshot-id", "s"])
+
+    assert result.exit_code == 0, result.output
+    assert mock_pull.call_args.kwargs["env_name"] == "test-1"
+    assert mock_pull.call_args.kwargs["snapshot_id"] == "s"
+    assert mock_pull.call_args.kwargs["replace"] is False
+
+
+@pytest.mark.shpd
+def test_cli_env_pull_replace_confirms_unless_yes(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    """'env pull --replace' on an env with local data asks first."""
+    from remote import RemoteMng
+
+    _setup_remote(shpd_conf)
+    mock_pull = mocker.patch.object(RemoteMng, "pull")
+
+    declined = runner.invoke(cli, ["env", "pull", "--replace"], input="n\n")
+    assert declined.exit_code == 0
+    assert "Aborted." in declined.output
+    mock_pull.assert_not_called()
+
+    result = runner.invoke(cli, ["-y", "env", "pull", "--replace"])
+    assert result.exit_code == 0, result.output
+    assert mock_pull.call_args.kwargs["replace"] is True
+
+
+@pytest.mark.shpd
+@pytest.mark.parametrize("verb", ["get", "drop"])
+def test_cli_remote_env_commands_default_to_active_env(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    mocker: MockerFixture,
+    verb: str,
+) -> None:
+    """'remote get|drop' without ENV_NAME target the checked-out env, and
+    fail clearly when none is checked out."""
+    from config import ConfigMng
+    from remote import RemoteMng
+
+    _setup_remote(shpd_conf)
+    target = "display_snapshots" if verb == "get" else "drop"
+    mock = mocker.patch.object(RemoteMng, target)
+
+    result = runner.invoke(cli, ["-y", "remote", verb])
+
+    assert result.exit_code == 0, result.output
+    assert mock.call_args.args[0] == "test-1"
+
+    mocker.patch.object(ConfigMng, "get_active_environment", return_value=None)
+    result = runner.invoke(cli, ["-y", "remote", verb])
+    assert result.exit_code != 0
+    assert "No environment checked out" in result.output
+
+
+@pytest.mark.shpd
+def test_cli_remote_drop_confirms_unless_yes(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    """'remote drop' asks before deleting and honours the global --yes."""
+    shpd_path = shpd_conf[0]
+    shpd_path.mkdir(parents=True, exist_ok=True)
+    (shpd_path / ".shpd.yaml").write_text(read_fixture("shpd", "shpd.yaml"))
+    drop = mocker.patch("remote.remote_mng.RemoteMng.drop")
+
+    declined = runner.invoke(cli, ["remote", "drop", "my-env"], input="n\n")
+    assert declined.exit_code == 0
+    assert "Aborted." in declined.output
+    drop.assert_not_called()
+
+    result = runner.invoke(
+        cli,
+        [
+            "-y",
+            "remote",
+            "drop",
+            "my-env",
+            "--remote",
+            "r",
+            "--snapshot-id",
+            "s",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    drop.assert_called_once_with("my-env", "r", snapshot_id="s")
+
+
+@pytest.mark.shpd
 def test_cli_remote_add_ftp(
     shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
 ) -> None:
@@ -2338,27 +2436,6 @@ def test_cli_env_push_dehydrated_env_error(
 
 
 @pytest.mark.shpd
-def test_cli_env_pull_dehydrated_env_error(
-    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
-) -> None:
-    """'env pull' on an already-registered dehydrated env fails with a UsageError."""
-    from config import ConfigMng
-
-    _setup_remote(shpd_conf)
-    mocker.patch.object(
-        ConfigMng,
-        "get_environment",
-        return_value=mocker.Mock(tag="test-1", dehydrated=True),
-    )
-
-    result = runner.invoke(cli, ["env", "pull", "test-1"])
-
-    assert result.exit_code != 0
-    assert "dehydrated" in result.output
-    assert "hydrate" in result.output
-
-
-@pytest.mark.shpd
 def test_cli_env_dehydrate_defaults_to_active_env(
     shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
 ) -> None:
@@ -2386,39 +2463,6 @@ def test_cli_env_dehydrate_no_active_env_error(
     mocker.patch.object(ConfigMng, "get_active_environment", return_value=None)
 
     result = runner.invoke(cli, ["env", "dehydrate"])
-
-    assert result.exit_code != 0
-    assert "No environment checked out" in result.output
-
-
-@pytest.mark.shpd
-def test_cli_env_pull_defaults_to_active_env(
-    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
-) -> None:
-    """'env pull' without ENV_TAG pulls the checked-out environment."""
-    from remote import RemoteMng
-
-    _setup_remote(shpd_conf)
-    mock_pull = mocker.patch.object(RemoteMng, "pull")
-
-    result = runner.invoke(cli, ["env", "pull"])
-
-    assert result.exit_code == 0, result.output
-    mock_pull.assert_called_once()
-    assert mock_pull.call_args.kwargs["env_name"] == "test-1"
-
-
-@pytest.mark.shpd
-def test_cli_env_pull_no_active_env_error(
-    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
-) -> None:
-    """'env pull' without ENV_TAG and no checked-out env fails."""
-    from config import ConfigMng
-
-    _setup_remote(shpd_conf)
-    mocker.patch.object(ConfigMng, "get_active_environment", return_value=None)
-
-    result = runner.invoke(cli, ["env", "pull"])
 
     assert result.exit_code != 0
     assert "No environment checked out" in result.output
