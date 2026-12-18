@@ -306,6 +306,7 @@ def install_source() -> None:
         os.makedirs(install_shepctl_dir, exist_ok=True)
 
     copy_python_sources(py_src_dir, install_shepctl_dir)
+    shutil.copy2(py_src_dir / "version", install_shepctl_dir)
     set_py_permissions(install_shepctl_dir)
     venv_path = create_virtualenv(install_shepctl_dir)
     install_requirements_in_venv(py_src_dir, venv_path)
