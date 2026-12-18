@@ -61,10 +61,11 @@ semantics, and it works for the per-user plugin model as it is today.
   sudo), records `bundle.yaml` in the install dir, then runs
   `shepctl plugin install --force` for each bundled plugin as the
   invoking user.
-- **Update**: `shepctl self update` reads the recorded `bundle.yaml`, checks
-  `LATEST`, downloads and verifies the new bundle, then execs its own
-  `install.sh install --skip-deps`. The new version ships its own install
-  logic, and `self update` does not load runtime plugins.
+- **Update**: `shepctl self update` reads the recorded `bundle.yaml` and
+  checks `LATEST` by default. `--version` can pin a version or downgrade
+  without reading `LATEST` unless `--check` is also given. It verifies the
+  download's checksum and runs the new bundle's `install.sh`, skipping
+  system dependency setup unless requested. Runtime plugins are not loaded.
 
 ### Consequences
 
@@ -72,8 +73,8 @@ semantics, and it works for the per-user plugin model as it is today.
   a bundle definition and a publish script.
 - Good, because core and bundled plugins always move together at
   versions the distributor tested together.
-- Bad, because updates need sudo (core lives in `/opt/shepctl`) and
-  network access to PyPI (the source install builds a venv).
+- Bad, because updates need sudo on Linux and access to a Python package
+  index (PyPI by default) to rebuild the venv.
 - Bad, because the `.sha256` only protects integrity, not authenticity:
   a channel served over plain FTP can be tampered with together with
   its checksum. Signing bundles (e.g. GPG/minisign) is a follow-up.

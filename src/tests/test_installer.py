@@ -7,6 +7,7 @@
 
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,33 @@ from installer.install import (
 )
 from installer.repository_manager import RepositoryManager
 from util import Util
+
+
+def test_install_wrapper_forwards_binary_version_to_sudo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, _ = get_script_completion_src()
+    wrapper = tmp_path / "scripts" / "install.sh"
+    wrapper.parent.mkdir()
+    shutil.copy2(source.parent / wrapper.name, wrapper)
+
+    for relative_path, body in {
+        "bin/uname": "echo Linux\n",
+        "bin/sudo": 'unset VER\nexec env "$@"\n',
+        ".venv/bin/python3": 'printf "%s\\n" "$VER"\n',
+    }.items():
+        executable = tmp_path / relative_path
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"), prepend=os.pathsep)
+    monkeypatch.setenv("VER", "1.2.0")
+
+    result = subprocess.check_output(
+        ["bash", str(wrapper), "-m", "binary", "install"], text=True
+    )
+
+    assert result.strip() == "1.2.0"
 
 
 class TestInstallScript:

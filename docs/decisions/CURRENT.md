@@ -36,8 +36,8 @@ actual target architecture and a phased rollout plan:
   registries** (templates, factories, commands, completion) rather
   than copying plugin templates into the main config — keeps plugins
   self-contained across install/enable/disable/upgrade/remove.
-- Plugin installation is Shepherd-controlled (managed
-  `~/.shpd/plugins/<id>/` root), not arbitrary paths.
+- Plugin installation is Shepherd-controlled under
+  `<shpd_path>/plugins/<id>/` (default: `~/shpd/plugins/<id>/`).
 - Delivered as 7 incremental PRs (CLI shape refactor → plugin domain
   model → lifecycle commands → runtime loader/registries → completion
   extensibility → factory/template refactor → core contribution
@@ -182,7 +182,7 @@ generic `install.sh` from `scripts/bundle-install.sh`), built with
 `python -m bundle.build`. A channel is any static URL (ftp, http(s),
 file) holding `LATEST` and `<version>/<name>-<version>.tar.gz[.sha256]`.
 Installing a bundle records `bundle.yaml` in the core install dir.
-After that, `shepctl self update` checks the channel, verifies the new
-bundle's sha256 and execs its own installer. Organization-specific
+After that, `shepctl self update` reads `LATEST` or uses a pinned version,
+checks the bundle's SHA-256 checksum, and runs its installer. Organization-specific
 bundle definitions and publishing live in the distributor's repository,
 not in core.

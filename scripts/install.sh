@@ -26,5 +26,6 @@ elif [ "$OS_NAME" = "Darwin" ] && [ "$1" = "uninstall" ]; then
 elif [ "$OS_NAME" = "Darwin" ]; then
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $PYTHON -m installer.install "$@"
 else
-  sudo PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $PYTHON -m installer.install "$@"
+  sudo VER="${VER:-latest}" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
+    "$PYTHON" -m installer.install "$@"
 fi

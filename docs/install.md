@@ -5,16 +5,20 @@ tool on your system, both for regular use and development purposes.
 
 ---
 
-## Standard Installation (Using Released Versions)
+## Installing a published binary
 
-To install a specific released version, set the `VER`
-environment variable and run the installation script:
+The release workflow builds Linux binaries. Check
+[GitHub Releases](https://github.com/MoonyFringers/shepherd/releases) for a
+published release with an asset for your platform. If none is available,
+install from source or use a bundle.
+
+After [preparing a checkout](#preparing-a-checkout), run this from its root:
 
 ```bash
-VER=0.0.0 sh -c "$(curl -sfL https://raw.githubusercontent.com/MoonyFringers/shepherd/main/scripts/install.sh)"
+VER=1.2.0 ./scripts/install.sh -m binary install
 ```
 
-> Replace `0.0.0` with the desired version.
+Replace `1.2.0` with the desired release version, without the `v` prefix.
 
 ## Bundles and updates
 
@@ -26,17 +30,27 @@ host bundles on their own servers (see
 
 ### Installing a bundle
 
-Run as your regular user (it uses sudo for the system-wide part):
+You need Python 3.12+ with `venv` support and access to a Python package index
+(PyPI by default). Download the archive and checksum from a trusted
+distributor. A matching checksum checks integrity, not publisher identity.
+
+Run as your regular user. The installer uses sudo for the system-wide part
+on Linux. Replace the example archive and directory names with yours:
 
 ```bash
-tar -xzf <name>-<version>.tar.gz
-<name>-<version>/install.sh install   # --skip-deps: no Docker/OS packages
+sha256sum -c acme-shepherd-1.0.0.tar.gz.sha256 &&
+tar -xzf acme-shepherd-1.0.0.tar.gz &&
+./acme-shepherd-1.0.0/install.sh install
 ```
 
-This installs core into `/opt/shepctl` (as `-m source` does), records the
-bundle's `bundle.yaml` there, and installs or upgrades the bundled plugins
-for your user with `shepctl plugin install --force`. Existing plugin
-`enabled` flags and `config` values are kept.
+On macOS, use `shasum -a 256 -c` instead of `sha256sum -c`. Proceed only if
+verification succeeds. `--skip-deps` skips system dependency setup, not
+Python package installation.
+
+The bundle uses the same [install paths](#installing-from-source) as a source
+install. It records `bundle.yaml` there and installs or upgrades the bundled
+plugins for your user with `shepctl plugin install --force`, keeping existing
+plugin settings and enabled flags.
 
 `install.sh uninstall` removes core and keeps your config, environments
 and plugins. Add `--purge` to also remove the bundled plugins.
@@ -44,14 +58,25 @@ and plugins. Add `--purge` to also remove the bundled plugins.
 ### Updating
 
 ```bash
-shepctl self info                 # installed core and bundle details
-shepctl self update --check       # installed vs latest version
-shepctl self update               # download, verify, reinstall core + plugins
+shepctl self info                  # installed core and bundle details
+shepctl self update --check        # installed vs latest version
+shepctl self update                # download, verify, reinstall core + plugins
+shepctl self update --version 1.0.0 # pin a version or roll back explicitly
 ```
+
+Plain `self update` won't downgrade if `LATEST` points to an older version.
+An explicit version works without `LATEST` unless you also pass `--check`.
+Updates still install Python dependencies, even when skipping system
+dependency setup. For an install made without a bundle, rerun the original
+install method with the desired version or source checkout.
 
 ### Building and publishing a bundle
 
+Use the virtual environment from [Preparing a checkout](#preparing-a-checkout)
+when running the builder:
+
 ```bash
+source .venv/bin/activate
 PYTHONPATH=src python3 -m bundle.build \
   --name acme-shepherd --version 1.0.0 \
   --channel https://downloads.example.com/acme-shepherd \
@@ -62,24 +87,17 @@ Publish `dist/acme-shepherd-1.0.0.tar.gz` and its `.sha256` under
 `<channel>/1.0.0/`. Then write `1.0.0` to `<channel>/LATEST`. A channel
 can be any `ftp://`, `http(s)://` or `file://` URL.
 
-## Development Installation (From Source)
+## Preparing a checkout
 
-### Prerequisites
-
-Ensure the following tools are installed:
-
-* **Python 3.12+**
-* **pip**
-* **virtualenv**
-
-To install them on Debian-based systems:
+You need Git and Python 3.12+ with `pip` and `venv` support. On Debian or
+Ubuntu, if the distribution's `python3` is at least 3.12:
 
 ```bash
 sudo apt update
-sudo apt install python3 python3-pip python3-venv -y
+sudo apt install git python3 python3-pip python3-venv -y
 ```
 
-To install them on macOS with Homebrew:
+On macOS with Homebrew:
 
 ```bash
 brew install python bc jq rsync
@@ -88,24 +106,26 @@ brew install python bc jq rsync
 For Docker-based workflows on macOS, make sure Docker Desktop is installed
 and running before using `shepctl`.
 
-### Step 1: Clone the Repository
+Create a checkout-local virtual environment for the installer:
 
 ```bash
-git clone git@github.com:MoonyFringers/shepherd.git
+git clone https://github.com/MoonyFringers/shepherd.git
 cd shepherd
+python3 -m venv .venv
+.venv/bin/python -m pip install -r src/requirements.txt
 ```
 
-### Step 2: Install from Source
+## Installing from source
 
-Use the `source` method to install `shepctl` for development:
+From the prepared checkout:
 
 ```bash
-cd scripts
-./install.sh -m source install
+./scripts/install.sh -m source install
 ```
 
-On Apple Silicon Macs, the installer defaults to the Homebrew prefix under
-`/opt/homebrew`. On Intel Macs, it defaults to `/usr/local`.
+The default core directory is `/opt/shepctl` on Linux,
+`/opt/homebrew/opt/shepctl` on Apple Silicon Macs, and
+`/usr/local/opt/shepctl` on Intel Macs.
 
 This will:
 
@@ -114,17 +134,14 @@ This will:
 3. Install dependencies from `requirements.txt`
 4. Create a `shepctl` launcher accessible from your `$PATH`
 
-> 📌 **Skip dependency installation:** If all requirements are already
-> installed, use:
+To skip system dependency setup, use:
 
 ```bash
-./install.sh -m source --skip-deps install
+./scripts/install.sh -m source --skip-deps install
 ```
 
-### Step 3: Run the Tool
-
-After installation, you can invoke the tool with:
+Verify the installation:
 
 ```bash
-shepctl
+shepctl --help
 ```

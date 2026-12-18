@@ -178,7 +178,7 @@ Options:
 #### `plugin install ARCHIVE_PATH`
 
 Install a plugin archive into the managed plugin root under
-`~/.shpd/plugins/<plugin-id>/`.
+`<shpd_path>/plugins/<plugin-id>/` (default: `~/shpd/plugins/<plugin-id>/`).
 
 The archive must contain exactly one `plugin.yaml` descriptor.
 
@@ -214,21 +214,23 @@ update channel.
 
 Update a bundle installation (core plus bundled plugins) from the channel
 recorded when the bundle was installed. Only available for installations
-made from a bundle; see [Bundles and updates](install.md#bundles-and-updates).
+made from a bundle; for other installs, rerun the original install method.
 Runtime plugins are not loaded, so this also works when a plugin is broken.
+See [Bundles and updates](install.md#bundles-and-updates).
 
 Options:
 
 - `--check`: only report the installed and latest versions
 - `--version VERSION`: install this bundle version instead of the latest
-  (also allows downgrades)
+  (also allows downgrades). Skips reading `LATEST` unless `--check` is given.
 - `--channel URL`: override the recorded channel URL
 - `--force`: reinstall even when already up to date
 - `--with-deps`: also re-check system dependencies (Docker, OS packages)
 
-`self update` asks for confirmation unless `-y` is given. It verifies the
-bundle's sha256, then replaces itself with the new bundle's `install.sh`,
-which may prompt for your sudo password.
+Without `--version`, the command won't install a version older than the
+current one. It asks for confirmation unless `-y` is given, checks the
+bundle's SHA-256 checksum, and runs its `install.sh`, which may prompt for
+sudo. Use trusted channels: the checksum does not authenticate the publisher.
 
 ### `svc`
 

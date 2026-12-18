@@ -81,7 +81,7 @@ manifest() {
     "$1" "$MANIFEST"
 }
 
-# Plugins live in the user's ~/.shpd: never install them as root by mistake.
+# Plugins live in the user's Shepherd workspace, not root's.
 run_as_user() {
   if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] &&
     [ "$SUDO_USER" != root ]; then

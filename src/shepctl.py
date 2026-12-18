@@ -18,6 +18,7 @@ from typing import Any, Callable, List, Optional
 
 import click
 import yaml
+from packaging.version import Version
 
 from bundle.update import (
     TMPDIR_PREFIX,
@@ -1306,27 +1307,30 @@ def update(
         Util.print_error_and_die(f"Update check failed: {e}")
         return
 
-    if check_only:
-        assert result is not None
-        Util.print(
-            f"{result.name}: installed {result.installed}, "
-            f"latest {result.latest}"
-        )
-        Util.print("Update available." if result.available else "Up to date.")
-        return
-
-    target = target_version or (result.latest if result is not None else "")
     installed = mng.manifest.version
     name = mng.manifest.name
     if result is not None:
-        Util.print(
-            f"{result.name}: installed {result.installed}, "
-            f"latest {result.latest}"
-        )
+        target = result.latest
+        already_installed = not result.available
+        Util.print(f"{name}: installed {installed}, latest {target}")
+        if Version(target) < Version(installed):
+            Util.print(
+                "The channel lists an older version. "
+                "Use --version to downgrade explicitly."
+            )
+            return
+        if check_only:
+            Util.print(
+                "Up to date." if already_installed else "Update available."
+            )
+            return
     else:
+        assert target_version is not None
+        target = target_version
+        already_installed = target == installed
         Util.print(f"{name}: installed {installed}, target {target}")
 
-    if target == installed and not force:
+    if already_installed and not force:
         Util.print("Already up to date.")
         return
     if not shepherd.cli_flags.get("yes") and not Util.confirm(

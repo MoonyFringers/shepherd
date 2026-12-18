@@ -80,7 +80,7 @@ Plugins are distributed as `.tar.gz` archives containing:
 
 Plugins are installed only under a Shepherd-managed plugin root, for example:
 
-* `~/.shpd/plugins/<plugin-id>/`
+* `<shpd_path>/plugins/<plugin-id>/` (default: `~/shpd/plugins/<plugin-id>/`)
 
 Config must not reference arbitrary external plugin paths.
 

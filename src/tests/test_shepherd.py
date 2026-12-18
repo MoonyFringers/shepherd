@@ -2715,7 +2715,10 @@ def test_cli_update_explicit_version_skips_latest_check(
     bundle_install: tuple[Path, str],
     mocker: MockerFixture,
 ):
-    _, channel = bundle_install
+    from test_bundle import write_installed_manifest
+
+    installed, channel = bundle_install
+    write_installed_manifest(installed, channel, version="1.2.0")
     (Path(channel.removeprefix("file://")) / "LATEST").write_text(
         "invalid version\n"
     )
@@ -2725,11 +2728,33 @@ def test_cli_update_explicit_version_skips_latest_check(
     result = runner.invoke(cli, ["-y", "self", "update", "--version", "1.1.0"])
 
     assert result.exit_code == 0, result.output
-    assert "installed 1.0.0, target 1.1.0" in result.output
+    assert "installed 1.2.0, target 1.1.0" in result.output
     check.assert_not_called()
     bundle_root, work_dir = apply.call_args.args
     assert bundle_root == work_dir / "extract" / "acme-shepherd-1.1.0"
     shutil.rmtree(work_dir)
+
+
+@pytest.mark.shpd
+@pytest.mark.parametrize("options", [[], ["--check"], ["--force"]])
+def test_cli_update_does_not_follow_older_latest(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+    mocker: MockerFixture,
+    options: list[str],
+):
+    from test_bundle import write_installed_manifest
+
+    installed, channel = bundle_install
+    write_installed_manifest(installed, channel, version="1.2.0")
+    download = mocker.patch("bundle.update.UpdateMng.download")
+
+    result = runner.invoke(cli, ["-y", "self", "update", *options])
+
+    assert result.exit_code == 0, result.output
+    assert "The channel lists an older version." in result.output
+    download.assert_not_called()
 
 
 @pytest.mark.shpd
