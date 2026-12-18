@@ -70,7 +70,11 @@ Other remote management commands:
 shepctl remote list
 
 # Inspect snapshots available for an env on a remote
-shepctl remote get <env-tag> [--remote=<name>]
+shepctl remote get [env-tag] [--remote=<name>]
+
+# Delete every snapshot of an env (or a single one) from a remote;
+# the local env is untouched. Chunks are reclaimed by a later prune.
+shepctl [-y] remote drop [env-tag] [--remote=<name>] [--snapshot-id=<id>]
 
 # Remove orphan chunks (chunks not referenced by any manifest)
 shepctl remote prune [--remote=<name>] [--dry-run]
@@ -86,22 +90,63 @@ shepctl remote delete <name>
 shepctl env push [env-tag] [--remote=<name>] \
     [--set-tracking-remote] [--labels=k=v ...]
 
-# First-time download — env not yet registered locally
-shepctl env pull [env-tag] [--remote=<name>] [--snapshot-id=<id>]
+# Restore an env from a remote snapshot (see `shepctl remote envs`):
+# creates it if unknown locally, hydrates it if dehydrated; an env with
+# local data is only overwritten with --replace
+shepctl [-y] env pull [env-tag] [--remote=<name>] [--snapshot-id=<id>] \
+    [--replace]
 
 # Restore data for an already-registered dehydrated env
 shepctl env hydrate [env-tag] [--remote=<name>] [--snapshot-id=<id>]
 
 # Strip local data, keep config entry (inverse of hydrate)
 shepctl env dehydrate [env-tag]
+
 ```
+
+`env pull --replace` asks for confirmation (skip with `-y`), stops the env
+if it is running, downloads the snapshot into a temporary directory and
+only then swaps it in for the local data and volumes, so a failed download
+leaves the env untouched. The env config is taken from the snapshot, but
+the checkout state and the env's local `config` overrides
+(`shepctl env config set`) are kept on top of it.
+
+Shell completion suggests remote env names for `env pull`, registered
+remotes for `--remote`, and the snapshot ids of the named env — or, if none
+is typed yet, of the checked-out env — for `--snapshot-id` (env names and
+snapshot ids are read from the default remote). Snapshot ids
+contain `:`; the bash completion script handles that when the
+bash-completion package is loaded.
+
+What a snapshot contains:
+
+- The env directory, restored back into `<envs_path>/<env-tag>/` (it is
+  stored under an `env/` prefix inside the snapshot tar).
+- Bind-mount and Docker named/external volumes, under `volumes/<tag>/`.
+  Named volumes are recreated from there on `pull`/`hydrate`. Volumes
+  that only mount a network share (`driver_opts.type` `nfs`, `nfs4`,
+  `cifs`, `smb`, `smb3`) are skipped: their data lives on the share,
+  typically another service's data directory inside the env dir.
+- The env's own config (template, factory, services, volumes, …) with
+  placeholders unresolved, recorded in the snapshot manifest, so
+  `env pull` registers a fully usable env on another host (the plugins
+  providing its templates/factories must be installed there). Host-local
+  state — tracking remote, dehydrated flag, rendered compose caches — is
+  not recorded. Snapshots taken before this was recorded still pull, but
+  register a bare config entry.
+
+Files that need `sudo` to read (e.g. container-owned database files) are
+archived after an explicit prompt; they are restored owned by the
+invoking user, so containers that need specific ownership must fix it on
+start (the official Postgres image does).
 
 State transitions:
 
 ```text
 [remote snapshot]
       │
-      │  env pull    (env unknown locally → creates config + data)
+      │  env pull    (env unknown locally → creates config + data;
+      │               --replace overwrites an existing env)
       ▼
 [local, hydrated] ──── env dehydrate ────► [local, dehydrated]
       ▲                                             │

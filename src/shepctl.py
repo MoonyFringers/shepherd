@@ -796,26 +796,46 @@ def dehydrate_env(shepherd: ShepherdMng, env_tag: Optional[str]) -> None:
     default=None,
     help="Snapshot ID to restore (defaults to the latest).",
 )
+@click.option(
+    "--replace",
+    is_flag=True,
+    default=False,
+    help="Overwrite an env that already has local data (and its config).",
+)
 @click.pass_obj
 def pull_env(
     shepherd: ShepherdMng,
     env_tag: Optional[str],
     remote_name: Optional[str],
     snapshot_id: Optional[str],
+    replace: bool,
 ) -> None:
-    """Download ENV_TAG (or the checked-out env) from a remote snapshot."""
+    """Restore ENV_TAG (or the checked-out env) from a remote snapshot.
+
+    An env unknown locally is created; a dehydrated one is hydrated. An env
+    with local data is overwritten only with --replace. List what a remote
+    holds with 'shepctl remote envs'."""
     env_tag = _resolve_env_tag(shepherd, env_tag)
     existing = shepherd.configMng.get_environment(env_tag)
-    if existing and existing.dehydrated:
-        raise click.UsageError(
-            f"Environment '{env_tag}' is dehydrated. "
-            "Restore local data with 'env hydrate' instead."
-        )
+    if (
+        replace
+        and existing is not None
+        and not existing.dehydrated
+        and not shepherd.cli_flags.get("yes")
+    ):
+        if not Util.confirm(
+            f"Replace the local data and config of '{env_tag}' with the "
+            "remote snapshot? Local changes since that snapshot are lost."
+        ):
+            Util.console.print("Aborted.", style="yellow")
+            return
     run_pull_with_progress(
         shepherd.remoteMng,
         env_name=env_tag,
         remote_name=remote_name,
         snapshot_id=snapshot_id,
+        environment_mng=shepherd.environmentMng,
+        replace=replace,
     )
 
 
@@ -1431,7 +1451,7 @@ def list_remote_envs(shepherd: ShepherdMng, remote_name: Optional[str]) -> None:
 
 
 @remote.command(name="get")
-@click.argument("env_name", required=True)
+@click.argument("env_name", required=False)
 @click.option(
     "--remote",
     "remote_name",
@@ -1440,9 +1460,10 @@ def list_remote_envs(shepherd: ShepherdMng, remote_name: Optional[str]) -> None:
 )
 @click.pass_obj
 def get_remote_env(
-    shepherd: ShepherdMng, env_name: str, remote_name: Optional[str]
+    shepherd: ShepherdMng, env_name: Optional[str], remote_name: Optional[str]
 ) -> None:
-    """List snapshots for ENV_NAME on a remote."""
+    """List snapshots for ENV_NAME (or the checked-out env) on a remote."""
+    env_name = _resolve_env_tag(shepherd, env_name)
     shepherd.remoteMng.display_snapshots(env_name, remote_name)
 
 
@@ -1465,6 +1486,42 @@ def prune_remote(
 ) -> None:
     """Delete orphan chunks on a remote."""
     shepherd.remoteMng.prune(remote_name, dry_run=dry_run)
+
+
+@remote.command(name="drop")
+@click.argument("env_name", required=False)
+@click.option(
+    "--remote",
+    "remote_name",
+    default=None,
+    help="Remote name (uses default if omitted).",
+)
+@click.option(
+    "--snapshot-id",
+    default=None,
+    help="Drop only this snapshot (default: every snapshot of ENV_NAME).",
+)
+@click.pass_obj
+def drop_remote_env(
+    shepherd: ShepherdMng,
+    env_name: Optional[str],
+    remote_name: Optional[str],
+    snapshot_id: Optional[str],
+) -> None:
+    """Delete ENV_NAME's (or the checked-out env's) snapshots from a remote.
+
+    The local env is untouched."""
+    env_name = _resolve_env_tag(shepherd, env_name)
+    if not shepherd.cli_flags.get("yes"):
+        target = (
+            f"snapshot '{snapshot_id}' of '{env_name}'"
+            if snapshot_id
+            else f"every snapshot of '{env_name}'"
+        )
+        if not Util.confirm(f"Delete {target} from the remote?"):
+            Util.console.print("Aborted.", style="yellow")
+            return
+    shepherd.remoteMng.drop(env_name, remote_name, snapshot_id=snapshot_id)
 
 
 # =====================================================

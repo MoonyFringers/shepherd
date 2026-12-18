@@ -3249,6 +3249,48 @@ def test_resolver_resolves_strings_in_nested_plain_containers():
 
 
 @pytest.mark.cfg
+def test_resolver_sibling_property_refs_do_not_recurse():
+    """`#{svc.properties.x}` inside `svc.properties` resolves only the
+    referenced leaf instead of re-resolving the whole dict (which used to
+    recurse without bound and hang every command touching the service)."""
+    import threading
+
+    from config.config import ServiceCfg
+
+    svc = ServiceCfg(
+        tag="storage",
+        factory="docker",
+        template="app",
+        properties={
+            "jmx_host_port": "8081",
+            "debug_host_port": "8787",
+            "jmx_url": "tcp://${ip}:#{svc.properties.jmx_host_port}",
+            "debug_url": "tcp://${ip}:#{svc.properties.debug_host_port}",
+            "ingress_url": "https://#{svc.tag}.#{svc.properties.jmx_url}",
+            "missing": "#{svc.properties.nope}",
+        },
+    )
+    svc.set_resolver({"ip": "127.0.0.1"})
+
+    result: dict[str, object] = {}
+    worker = threading.Thread(
+        target=lambda: result.update(props=svc.properties), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=5)
+
+    assert not worker.is_alive(), "property resolution did not terminate"
+    assert result["props"] == {
+        "jmx_host_port": "8081",
+        "debug_host_port": "8787",
+        "jmx_url": "tcp://127.0.0.1:8081",
+        "debug_url": "tcp://127.0.0.1:8787",
+        "ingress_url": "https://storage.tcp://127.0.0.1:8081",
+        "missing": "#{svc.properties.nope}",
+    }
+
+
+@pytest.mark.cfg
 def test_render_container_network_aliases():
     """Aliases apply on every declared network, or `default`."""
     from config.config import ContainerCfg

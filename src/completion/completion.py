@@ -58,7 +58,16 @@ class CompletionMng(AbstractCompletionMng):
         ],
         "svc": ["get", "add", "up", "halt", "reload", "build", "logs", "shell"],
         "probe": ["get", "check"],
-        "remote": ["add", "list", "delete", "modify", "envs", "get", "prune"],
+        "remote": [
+            "add",
+            "list",
+            "delete",
+            "modify",
+            "envs",
+            "get",
+            "prune",
+            "drop",
+        ],
         "tls": ["fingerprint", "rotate", "remove", "list"],
     }
     SCOPE_VERBS = CORE_SCOPE_VERBS
@@ -148,6 +157,7 @@ class CompletionMng(AbstractCompletionMng):
         ("env", "pull"): (
             OptionSpec(tokens=("--remote",), takes_value=True),
             OptionSpec(tokens=("--snapshot-id",), takes_value=True),
+            OptionSpec(tokens=("--replace",)),
         ),
         ("env", "hydrate"): (
             OptionSpec(tokens=("--remote",), takes_value=True),
@@ -186,6 +196,10 @@ class CompletionMng(AbstractCompletionMng):
             OptionSpec(tokens=("--remote",), takes_value=True),
             OptionSpec(tokens=("--dry-run",)),
         ),
+        ("remote", "drop"): (
+            OptionSpec(tokens=("--remote",), takes_value=True),
+            OptionSpec(tokens=("--snapshot-id",), takes_value=True),
+        ),
     }
 
     def __init__(
@@ -198,13 +212,15 @@ class CompletionMng(AbstractCompletionMng):
         self.cli_flags = cli_flags
         self.configMng = configMng
         self.plugin_registry = plugin_registry
-        self.completionEnvMng = CompletionEnvMng(cli_flags, configMng)
-        self.completionPluginMng = CompletionPluginMng(cli_flags, configMng)
-        self.completionSvcMng = CompletionSvcMng(cli_flags, configMng)
-        self.completionProbeMng = CompletionProbeMng(cli_flags, configMng)
         self.completionRemoteMng = CompletionRemoteMng(
             cli_flags, configMng, remoteMng
         )
+        self.completionEnvMng = CompletionEnvMng(
+            cli_flags, configMng, self.completionRemoteMng
+        )
+        self.completionPluginMng = CompletionPluginMng(cli_flags, configMng)
+        self.completionSvcMng = CompletionSvcMng(cli_flags, configMng)
+        self.completionProbeMng = CompletionProbeMng(cli_flags, configMng)
         self._option_by_token: dict[str, CompletionMng.OptionSpec] = {}
         for spec in self.GLOBAL_OPTIONS:
             for token in spec.tokens:

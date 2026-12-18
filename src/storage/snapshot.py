@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 
 
 @dataclass
@@ -39,6 +39,10 @@ class SnapshotManifest:
     chunk_algo: str = "fastcdc"
     avg_chunk_size_kb: int = 2048
     labels: list[str] = field(default_factory=lambda: [])
+    env_config: Optional[dict[str, Any]] = None
+    """Portable environment config (see
+    ``config.config.env_cfg_to_portable_dict``), so ``env pull`` can register
+    a usable env. ``None`` for snapshots taken before it was recorded."""
 
     @staticmethod
     def build_id(created_at: str, manifest_bytes: bytes) -> str:
@@ -61,10 +65,11 @@ class SnapshotManifest:
             chunk_algo=d.get("chunk_algo", "fastcdc"),
             avg_chunk_size_kb=d.get("avg_chunk_size_kb", 2048),
             labels=d.get("labels", []),
+            env_config=d.get("env_config"),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d: dict[str, Any] = {
             "snapshot_id": self.snapshot_id,
             "environment": self.environment,
             "shepherd_version": self.shepherd_version,
@@ -78,6 +83,9 @@ class SnapshotManifest:
             "avg_chunk_size_kb": self.avg_chunk_size_kb,
             "labels": self.labels,
         }
+        if self.env_config is not None:
+            d["env_config"] = self.env_config
+        return d
 
 
 @dataclass

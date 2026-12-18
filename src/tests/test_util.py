@@ -167,3 +167,26 @@ def test_run_command_failure_no_check_returns_error(mocker: MockerFixture):
     assert result is error
     console.print.assert_not_called()
     err_console.print.assert_called_once()
+
+
+def test_is_tree_readable_detects_unreadable_file(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    """An unreadable *file* in a listable directory needs sudo too; a
+    symlink is not read (tar stores the link itself), so it never does."""
+    mocker.patch("util.util.shutil.which", return_value="/usr/bin/sudo")
+    (tmp_path / "ok.txt").write_text("x")
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "missing")
+    secret = tmp_path / "sub" / "secret.conf"
+    secret.parent.mkdir()
+    secret.write_text("x")
+
+    def fake_access(path: str, mode: int) -> bool:
+        return path not in (str(secret), str(dangling))
+
+    mocker.patch("util.util.os.access", side_effect=fake_access)
+    assert Util.is_tree_readable(str(tmp_path)) is False
+
+    secret.unlink()
+    assert Util.is_tree_readable(str(tmp_path)) is True

@@ -439,9 +439,15 @@ class Util:
         if os.name != "posix" or not shutil.which("sudo"):
             return True
         errors: list[OSError] = []
-        for _ in os.walk(path, onerror=errors.append):
+        for root, _, files in os.walk(path, onerror=errors.append):
             if errors:
                 return False
+            for name in files:
+                file_path = os.path.join(root, name)
+                if not os.path.islink(file_path) and not os.access(
+                    file_path, os.R_OK
+                ):
+                    return False
         return not errors
 
     @staticmethod

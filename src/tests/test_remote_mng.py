@@ -1039,13 +1039,13 @@ def test_pull_creates_env_dir_and_config_entry(
 def test_pull_raises_for_already_registered_env(
     tmp_path: pathlib.Path,
 ) -> None:
-    """pull raises UsageError when the env is already registered locally."""
+    """pull refuses an env with local data unless replace is set."""
     fake = FakeRemoteBackend()
     envs_path = str(tmp_path / "envs")
     existing = _make_env_cfg()
     mng = _make_pull_mng(fake, envs_path, existing_env_cfg=existing)
 
-    with pytest.raises(click.UsageError, match="already registered"):
+    with pytest.raises(click.UsageError, match="--replace"):
         mng.pull("my-env", remote_name="test-ftp")
 
 
@@ -1148,7 +1148,9 @@ def test_hydrate_raises_for_non_dehydrated_env(
     active_cfg = _make_env_cfg(dehydrated=False)
     mng = _make_pull_mng(fake, envs_path, existing_env_cfg=active_cfg)
 
-    with pytest.raises(click.UsageError, match="not dehydrated"):
+    with pytest.raises(
+        click.UsageError, match="not dehydrated. Run .shepctl env dehydrate"
+    ):
         mng.hydrate(
             "my-env", _make_env_mng_mock_not_running(), remote_name="test-ftp"
         )

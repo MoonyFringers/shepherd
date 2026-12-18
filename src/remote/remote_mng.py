@@ -16,13 +16,18 @@ import os
 import tarfile
 import threading
 from copy import deepcopy
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 import click
 import zstandard
 
 from config import ConfigMng
-from config.config import EnvironmentCfg, RemoteCfg
+from config.config import (
+    EnvironmentCfg,
+    RemoteCfg,
+    env_cfg_from_portable_dict,
+    env_cfg_to_portable_dict,
+)
 from storage.chunker import Chunker
 from storage.local_cache import LocalChunkCache, NullLocalChunkCache
 from storage.snapshot import (
@@ -52,6 +57,34 @@ def _utcnow() -> str:
         .isoformat(timespec="seconds")
         .replace("+00:00", "Z")
     )
+
+
+_ENV_ARC_PREFIX = "env/"
+
+
+def _strip_env_prefix(name: str) -> str:
+    if name.startswith(_ENV_ARC_PREFIX):
+        return name[len(_ENV_ARC_PREFIX) :]
+    return name
+
+
+def _relocate_member(member: tarfile.TarInfo) -> bool:
+    """Map a snapshot tar entry onto its path relative to the env dir.
+
+    Snapshots store the env directory under ``env/`` (see
+    :class:`~storage.tar_stream.TarStreamProducer`), so that prefix is
+    stripped and the data lands back in the env dir itself; ``volumes/<tag>``
+    entries are kept as-is for ``Environment.restore_local_volumes``.
+    Returns ``False`` for the ``env`` root entry itself, which maps onto
+    the destination directory and is skipped.
+    """
+    name = member.name.rstrip("/")
+    if name in ("env", "./env"):
+        return False
+    member.name = _strip_env_prefix(name.removeprefix("./"))
+    if member.islnk():
+        member.linkname = _strip_env_prefix(member.linkname.removeprefix("./"))
+    return True
 
 
 class RemoteMng:
@@ -419,6 +452,7 @@ class RemoteMng:
                 total_size_bytes=total_raw,
                 stored_size_bytes=total_stored,
                 labels=list(labels or []),
+                env_config=env_cfg_to_portable_dict(env_cfg),
             )
             manifest_bytes = json.dumps(manifest.to_dict(), indent=2).encode()
             snapshot_id = SnapshotManifest.build_id(now, manifest_bytes)
@@ -617,7 +651,10 @@ class RemoteMng:
         try:
             with os.fdopen(r_fd, "rb") as rf:
                 with tarfile.open(fileobj=rf, mode="r|") as tf:
-                    tf.extractall(path=dest_dir, filter="data")
+                    for member in tf:
+                        if not _relocate_member(member):
+                            continue
+                        tf.extract(member, path=dest_dir, filter="data")
         finally:
             t.join()
             if exc_holder:
@@ -631,53 +668,143 @@ class RemoteMng:
         remote_name: Optional[str] = None,
         snapshot_id: Optional[str] = None,
         restore_hooks: Optional[RestoreHooks] = None,
+        environment_mng: Optional["EnvironmentMng"] = None,
+        replace: bool = False,
     ) -> None:
-        """Create a local environment entry from a remote snapshot.
+        """Restore *env_name* from a remote snapshot.
 
         Downloads all chunks for *env_name* (or the specific *snapshot_id*),
-        reconstructs the tar stream, and untars into the local envs directory.
-        A new :class:`~config.config.EnvironmentCfg` entry is created in the
-        local config with ``tracking_remote`` set and ``dehydrated = False``.
+        reconstructs the tar stream, and untars into the local envs
+        directory, registering the env with ``tracking_remote`` set and
+        ``dehydrated = False``.
+
+        When the env is already registered locally:
+
+        - with ``replace=False``: a dehydrated env is hydrated (local config
+          kept); an env with local data is refused.
+        - with ``replace=True``: the env is stopped if running (after
+          confirmation), the snapshot is downloaded into a temporary
+          directory, and only then are the local data and volumes swapped
+          for it -- a failed download leaves the env untouched. The config
+          is taken from the snapshot, keeping the local checkout state and
+          the env's local ``config`` overrides on top of the snapshot's.
 
         :param env_name: Tag of the environment to restore.
         :param remote_name: Remote to pull from, or ``None`` for the default.
         :param snapshot_id: Specific snapshot to restore, or ``None`` for the
             latest.
-        :raises click.UsageError: If the env is already registered locally.
+        :param environment_mng: Used to stop/clean the existing env and to
+            repopulate backend-managed volumes. Required for ``replace``.
+        :param replace: Overwrite an env that already has local data.
+        :raises click.UsageError: If the env has local data and *replace* is
+            not set.
         """
-        if self.configMng.get_environment(env_name) is not None:
+        existing = self.configMng.get_environment(env_name)
+        if existing is not None and not replace:
+            if existing.dehydrated:
+                self.hydrate(
+                    env_name,
+                    environment_mng,
+                    remote_name=remote_name,
+                    snapshot_id=snapshot_id,
+                    restore_hooks=restore_hooks,
+                )
+                return
             raise click.UsageError(
-                f"Environment '{env_name}' is already registered locally. "
-                "Use 'env hydrate' to restore its data."
+                f"Environment '{env_name}' already has local data. Use "
+                f"'shepctl env pull {env_name} --replace' to overwrite it "
+                "(and its config) with the remote snapshot."
             )
+
+        old_env: Optional["Environment"] = None
+        if existing is not None:
+            if environment_mng is None:
+                raise click.UsageError(
+                    "Replacing an environment requires an environment manager."
+                )
+            old_env = environment_mng.get_environment_from_cfg(existing)
+            self._stop_if_running(old_env, environment_mng)
 
         remote_cfg = self._resolve_remote(remote_name)
         cache = self._build_cache(remote_cfg)
-        dest_dir = os.path.join(self.configMng.config.envs_path, env_name)
-
-        with self._build_backend(remote_cfg) as backend:
-            manifest = self._resolve_manifest(backend, env_name, snapshot_id)
-            if restore_hooks:
-                restore_hooks.on_manifest(
-                    manifest.chunk_count, manifest.snapshot_id
-                )
-            downloaded, from_cache = self._restore_chunks(
-                backend, manifest, dest_dir, cache, restore_hooks
-            )
-
-        env_cfg = EnvironmentCfg(
-            tag=env_name,
-            template="",
-            factory="",
-            services=None,
-            probes=None,
-            networks=None,
-            volumes=None,
-            tracking_remote=remote_cfg.name,
-            dehydrated=False,
+        envs_path = self.configMng.config.envs_path
+        dest_dir = os.path.join(envs_path, env_name)
+        restore_dir = (
+            dest_dir
+            if existing is None
+            else os.path.join(envs_path, f".{env_name}.pull-tmp")
         )
+        if existing is not None:
+            self._delete_dir(restore_dir)
+
+        try:
+            with self._build_backend(remote_cfg) as backend:
+                manifest = self._resolve_manifest(
+                    backend, env_name, snapshot_id
+                )
+                if restore_hooks:
+                    restore_hooks.on_manifest(
+                        manifest.chunk_count, manifest.snapshot_id
+                    )
+                downloaded, from_cache = self._restore_chunks(
+                    backend, manifest, restore_dir, cache, restore_hooks
+                )
+        except BaseException:
+            if existing is not None:
+                self._delete_dir(restore_dir)
+            raise
+
+        if existing is not None and old_env is not None:
+            if not existing.dehydrated:
+                old_env.remove_local_volumes()
+            self._delete_dir(dest_dir)
+            os.rename(restore_dir, dest_dir)
+
+        if manifest.env_config is not None:
+            env_cfg = env_cfg_from_portable_dict(manifest.env_config, env_name)
+            if existing is not None:
+                env_cfg.status.active = existing.status.active
+                # Raw (unresolved) values: placeholders must survive.
+                local_overrides = cast(
+                    Optional[dict[str, Any]],
+                    object.__getattribute__(existing, "config"),
+                )
+                if local_overrides:
+                    env_cfg.config = {
+                        **(
+                            cast(
+                                Optional[dict[str, Any]],
+                                object.__getattribute__(env_cfg, "config"),
+                            )
+                            or {}
+                        ),
+                        **local_overrides,
+                    }
+        elif existing is not None:
+            env_cfg = existing
+        else:
+            env_cfg = EnvironmentCfg(
+                tag=env_name,
+                template="",
+                factory="",
+                services=None,
+                probes=None,
+                networks=None,
+                volumes=None,
+            )
+        env_cfg.tracking_remote = remote_cfg.name
+        env_cfg.dehydrated = False
         self.configMng.add_or_set_environment(env_name, env_cfg)
 
+        if environment_mng is not None and (
+            manifest.env_config is not None or existing is not None
+        ):
+            env: "Environment" = environment_mng.get_environment_from_cfg(
+                env_cfg
+            )
+            env.restore_local_volumes()
+
+        verb = "Replaced" if existing is not None else "Pulled"
         if restore_hooks:
             restore_hooks.on_complete(
                 manifest.snapshot_id,
@@ -687,7 +814,7 @@ class RemoteMng:
             )
         else:
             Util.print(
-                f"Pulled '{env_name}' ← '{remote_cfg.name}' "
+                f"{verb} '{env_name}' ← '{remote_cfg.name}' "
                 f"[{manifest.snapshot_id}]: "
                 f"{downloaded} chunk(s) downloaded, "
                 f"{from_cache} from cache, "
@@ -725,7 +852,9 @@ class RemoteMng:
             )
         if not env_cfg.dehydrated:
             raise click.UsageError(
-                f"Environment '{env_name}' is not dehydrated."
+                f"Environment '{env_name}' is not dehydrated. Run "
+                f"'shepctl env dehydrate {env_name}' first to replace its "
+                "local data with a remote snapshot."
             )
 
         remote_cfg = self._resolve_remote(remote_name)
@@ -766,6 +895,116 @@ class RemoteMng:
                 f"{from_cache} from cache, "
                 f"{Util.fmt_bytes(manifest.stored_size_bytes)} stored."
             )
+
+    # ------------------------------------------------------------------
+    # Drop
+    # ------------------------------------------------------------------
+
+    def drop(
+        self,
+        env_name: str,
+        remote_name: Optional[str] = None,
+        snapshot_id: Optional[str] = None,
+    ) -> None:
+        """Delete *env_name*'s snapshots (or just *snapshot_id*) remotely.
+
+        Removes the snapshot manifest(s), then repoints ``latest.json`` and
+        the index entry at the newest surviving snapshot -- or removes both
+        when none survive. Chunks are shared across snapshots and envs, so
+        they are left in place for :meth:`prune` to reclaim.
+
+        :raises click.UsageError: If the env (or snapshot) is not on the
+            remote.
+        """
+        remote_cfg = self._resolve_remote(remote_name)
+        with self._build_backend(remote_cfg) as backend:
+            prefix = RemoteBackend.snapshots_prefix(env_name)
+            manifests: list[SnapshotManifest] = []
+            for name in backend.list_prefix(prefix):
+                if not name.endswith(".json"):
+                    continue
+                manifests.append(
+                    SnapshotManifest.from_dict(
+                        json.loads(backend.download(f"{prefix}/{name}"))
+                    )
+                )
+            if not manifests:
+                raise click.UsageError(
+                    f"Environment '{env_name}' not found on remote "
+                    f"'{remote_cfg.name}'."
+                )
+            if snapshot_id is None:
+                doomed = manifests
+            else:
+                doomed = [m for m in manifests if m.snapshot_id == snapshot_id]
+                if not doomed:
+                    raise click.UsageError(
+                        f"Snapshot '{snapshot_id}' not found for "
+                        f"'{env_name}' on remote '{remote_cfg.name}'."
+                    )
+
+            for m in doomed:
+                backend.delete(
+                    RemoteBackend.snapshot_path(env_name, m.snapshot_id)
+                )
+            doomed_ids = {m.snapshot_id for m in doomed}
+            survivors = sorted(
+                (m for m in manifests if m.snapshot_id not in doomed_ids),
+                key=lambda m: m.created_at,
+                reverse=True,
+            )
+            now = _utcnow()
+            if survivors:
+                newest = survivors[0]
+                backend.upload(
+                    RemoteBackend.latest_path(env_name),
+                    json.dumps(
+                        LatestPointer(
+                            snapshot_id=newest.snapshot_id, updated_at=now
+                        ).to_dict()
+                    ).encode(),
+                )
+            else:
+                backend.delete(RemoteBackend.latest_path(env_name))
+            self._drop_from_index(backend, env_name, survivors, now)
+
+        Util.print(
+            f"Dropped {len(doomed)} snapshot(s) of '{env_name}' from "
+            f"'{remote_cfg.name}'; {len(survivors)} remain. "
+            "Run 'shepctl remote prune' to reclaim unreferenced chunks."
+        )
+
+    def _drop_from_index(
+        self,
+        backend: RemoteBackend,
+        env_name: str,
+        survivors: list[SnapshotManifest],
+        now: str,
+    ) -> None:
+        """Rewrite *env_name*'s index entry from its surviving snapshots."""
+        index_path = RemoteBackend.index_path()
+        if not backend.exists(index_path):
+            return
+        catalogue = IndexCatalogue.from_dict(
+            json.loads(backend.download(index_path))
+        )
+        if survivors:
+            newest = survivors[0]
+            catalogue.environments[env_name] = IndexCatalogueEntry(
+                latest_snapshot=newest.snapshot_id,
+                snapshot_count=len(survivors),
+                last_backup=newest.created_at,
+                labels=newest.labels,
+                total_size_bytes=newest.total_size_bytes,
+                stored_size_bytes=newest.stored_size_bytes,
+            )
+        else:
+            catalogue.environments.pop(env_name, None)
+        catalogue.updated_at = now
+        backend.upload(
+            index_path,
+            json.dumps(catalogue.to_dict(), indent=2).encode(),
+        )
 
     # ------------------------------------------------------------------
     # Prune
