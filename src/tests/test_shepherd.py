@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import sys
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from plugin import PluginCommandSpec
 from plugin.runtime import RegisteredPluginCommand
 from service import ServiceMng
 from shepctl import ShepherdMng, cli
+from util import constants
 from util.constants import Constants
 
 
@@ -2816,16 +2818,30 @@ def test_cli_self_info_for_bundle(
 
 
 @pytest.mark.shpd
+@pytest.mark.parametrize("frozen", [False, True])
 def test_cli_self_info_without_bundle(
     shpd_conf: tuple[Path, Path],
     runner: CliRunner,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    frozen: bool,
 ):
     monkeypatch.delenv("SHPD_BUNDLE_MANIFEST", raising=False)
+    source_dir = tmp_path / "source"
+    bin_dir = tmp_path / "installed"
+    app_dir = bin_dir if frozen else source_dir
+    app_dir.mkdir()
+    (app_dir / "version").write_text("1.2.3\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "shepctl"))
+    monkeypatch.setattr(
+        constants, "__file__", str(source_dir / "util" / "constants.py")
+    )
 
     result = runner.invoke(cli, ["self", "info"])
 
     assert result.exit_code == 0, result.output
+    assert "shepctl 1.2.3" in result.output
     assert "Bundle: not installed from a bundle" in result.output
 
 

@@ -54,6 +54,27 @@ def test_install_wrapper_forwards_binary_version_to_sudo(
 
 
 class TestInstallScript:
+    def test_source_install_copies_version(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = tmp_path / "src"
+        source.mkdir()
+        (source / "version").write_text("1.2.3\n", encoding="utf-8")
+        destination = tmp_path / "installed"
+        monkeypatch.setenv("INSTALL_SHEPCTL_DIR", str(destination))
+        monkeypatch.setattr(install, "py_src_dir", source)
+
+        with (
+            patch.object(install, "create_virtualenv"),
+            patch.object(install, "install_requirements_in_venv"),
+            patch.object(install, "create_wrapper_script"),
+        ):
+            install.install_source()
+
+        assert (destination / "version").read_text(
+            encoding="utf-8"
+        ) == "1.2.3\n"
+
     def test_set_readable_permissions(self, tmp_path: Path) -> None:
         root = tmp_path / "install"
         nested = root / "package"

@@ -18,6 +18,7 @@ from glom import glom  # type: ignore[import]
 
 from ingress.provider import allocate_ports
 from util import Constants, Util
+from util.constants import read_app_version
 
 # Regular expression for variables in .shpd.conf or environment variables
 # es: ${VAR_NAME}
@@ -1856,6 +1857,7 @@ class ConfigMng:
             LOG_LEVEL=self.user_values["log_level"],
             RAW_LOG_STDOUT=self.user_values["log_stdout"],
             LOG_FORMAT=self.user_values["log_format"],
+            APP_VERSION=read_app_version(),
         )
         self.pluginRuntimeMng = None
 

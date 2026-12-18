@@ -7,10 +7,20 @@
 
 
 import os
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 DEFAULT_COMPOSE_COMMAND_LOG_LIMIT = 5
+
+
+def read_app_version() -> str:
+    if getattr(sys, "frozen", False):
+        app_dir = Path(sys.executable).resolve().parent
+    else:
+        app_dir = Path(__file__).resolve().parents[1]
+    return (app_dir / "version").read_text(encoding="utf-8").strip()
 
 
 @dataclass(frozen=True)
