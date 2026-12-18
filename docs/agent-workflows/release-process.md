@@ -21,7 +21,8 @@ From the repo root:
 
 This updates `src/version`, regenerates `CHANGELOG.md` via `git-cliff`
 (config: `cliff.toml`), commits
-`chore(release): prepare release <version>`, and tags `<version>`.
+`chore(release): prepare release <version>`, and creates the annotated
+tag `v<version>`.
 
 Verify before pushing:
 
@@ -35,10 +36,12 @@ section looks correct.
 Publish:
 
 ```sh
-git push origin main --tags
+git push origin main refs/tags/v1.2.0
 ```
 
-Pushing the tag triggers `.github/workflows/release.yaml`.
+Pushing the `v`-prefixed tag triggers `.github/workflows/release.yaml`.
+Verify the Linux tarball attached to the draft prerelease, then publish
+the draft on GitHub.
 
 Manual fallback
 -----------------
@@ -46,21 +49,23 @@ Manual fallback
 If the script fails:
 
 ```sh
-# 1. Edit src/version by hand to the new version string.
+# 1. Set src/version to 1.2.0 (without the tag prefix).
 
 # 2. Generate the changelog entry.
-git cliff --tag <version> --output CHANGELOG.md
+git cliff --tag v1.2.0 --output CHANGELOG.md
 
 # 3. Commit.
 git add src/version CHANGELOG.md
-git commit -m "chore(release): prepare release <version>"
+git commit -m "chore(release): prepare release 1.2.0"
 
 # 4. Tag.
-git tag -a <version> -m "Release <version>"
+git tag -a v1.2.0 -m "Release v1.2.0"
 
 # 5. Push.
-git push origin main --tags
+git push origin main refs/tags/v1.2.0
 ```
+
+Verify the attached tarball and publish the draft as in the automated path.
 
 See also
 --------
