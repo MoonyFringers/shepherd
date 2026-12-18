@@ -5,7 +5,7 @@ decision-makers:
   - '@giubacc'
 ---
 
-# Distribution Bundles and `shepctl update`
+# Distribution Bundles and `shepctl self update`
 
 ## Context and Problem Statement
 
@@ -36,7 +36,7 @@ hosting or plugins into core?
 
 ## Considered Options
 
-- A. Generic bundle format, builder, installer and `shepctl update` in
+- A. Generic bundle format, builder, installer and `shepctl self update` in
   core; organization-specific bundle definition and publishing in the
   organization's plugin repository.
 - B. Everything in the organization's plugin (bundle scripts plus a
@@ -61,10 +61,10 @@ semantics, and it works for the per-user plugin model as it is today.
   sudo), records `bundle.yaml` in the install dir, then runs
   `shepctl plugin install --force` for each bundled plugin as the
   invoking user.
-- **Update**: `shepctl update` reads the recorded `bundle.yaml`, checks
+- **Update**: `shepctl self update` reads the recorded `bundle.yaml`, checks
   `LATEST`, downloads and verifies the new bundle, then execs its own
   `install.sh install --skip-deps`. The new version ships its own install
-  logic, and `update` does not load runtime plugins.
+  logic, and `self update` does not load runtime plugins.
 
 ### Consequences
 
@@ -78,14 +78,14 @@ semantics, and it works for the per-user plugin model as it is today.
   a channel served over plain FTP can be tampered with together with
   its checksum. Signing bundles (e.g. GPG/minisign) is a follow-up.
 - Neutral: installations not made from a bundle have no channel;
-  `shepctl update` says so and does nothing.
+  `shepctl self update` says so and does nothing.
 
 ### Confirmation
 
 Unit tests in `src/tests/test_bundle.py` (format, builder, updater) and
-`test_shepherd.py` (`shepctl update`). The `bundle-install-test` CI job
+`test_shepherd.py` (`shepctl self update`). The `bundle-install-test` CI job
 builds two bundles with `examples/plugins/hello-plugin`, installs the
-first, updates to the second with `shepctl update` and uninstalls.
+first, updates to the second with `shepctl self update` and uninstalls.
 
 ## Pros and Cons of the Options
 

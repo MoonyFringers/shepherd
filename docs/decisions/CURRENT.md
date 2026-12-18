@@ -173,7 +173,7 @@ sibling-container sweep/teardown ordering as a plugin-level
 `stop_impl` override rather than a core-level sweep, per the
 plugin/core boundary in ADR-0004.
 
-## Distribution bundles and `shepctl update` (ADR-0010 — proposed)
+## Distribution bundles and `shepctl self update` (ADR-0010 — proposed)
 
 **Status: proposed.** Opened 2026-12-18. Core defines a generic,
 distributor-neutral **bundle** (`<name>-<version>.tar.gz`: core sources,
@@ -182,7 +182,7 @@ generic `install.sh` from `scripts/bundle-install.sh`), built with
 `python -m bundle.build`. A channel is any static URL (ftp, http(s),
 file) holding `LATEST` and `<version>/<name>-<version>.tar.gz[.sha256]`.
 Installing a bundle records `bundle.yaml` in the core install dir.
-After that, `shepctl update` checks the channel, verifies the new
+After that, `shepctl self update` checks the channel, verifies the new
 bundle's sha256 and execs its own installer. Organization-specific
 bundle definitions and publishing live in the distributor's repository,
 not in core.

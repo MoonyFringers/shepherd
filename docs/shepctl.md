@@ -18,8 +18,8 @@ Top-level scopes currently available:
 - `env`
 - `plugin`
 - `probe`
+- `self`
 - `svc`
-- `update`
 
 ## Commands
 
@@ -201,13 +201,21 @@ Disable one installed plugin in the persisted inventory.
 Remove one installed plugin from both the persisted inventory and the managed
 plugin root.
 
-### `update`
+### `self`
+
+Inspect and update the Shepherd installation.
+
+#### `self info`
+
+Show the core version and, for bundle installs, the bundle name, version and
+update channel.
+
+#### `self update`
 
 Update a bundle installation (core plus bundled plugins) from the channel
 recorded when the bundle was installed. Only available for installations
 made from a bundle; see [Bundles and updates](install.md#bundles-and-updates).
-Runtime plugins are not loaded, so `update` also works when a plugin is
-broken.
+Runtime plugins are not loaded, so this also works when a plugin is broken.
 
 Options:
 
@@ -218,7 +226,7 @@ Options:
 - `--force`: reinstall even when already up to date
 - `--with-deps`: also re-check system dependencies (Docker, OS packages)
 
-`update` asks for confirmation unless `-y` is given. It verifies the
+`self update` asks for confirmation unless `-y` is given. It verifies the
 bundle's sha256, then replaces itself with the new bundle's `install.sh`,
 which may prompt for your sudo password.
 

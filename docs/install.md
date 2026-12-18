@@ -19,7 +19,7 @@ VER=0.0.0 sh -c "$(curl -sfL https://raw.githubusercontent.com/MoonyFringers/she
 ## Bundles and updates
 
 A **bundle** ships core together with one or more plugins as a single
-artifact. You install it once and keep it current with `shepctl update`.
+artifact. You install it once and keep it current with `shepctl self update`.
 Organizations that distribute Shepherd with their own plugins build and
 host bundles on their own servers (see
 [ADR-0010](decisions/0010-distribution-bundles-and-self-update.md)).
@@ -44,8 +44,9 @@ and plugins. Add `--purge` to also remove the bundled plugins.
 ### Updating
 
 ```bash
-shepctl update --check   # installed vs latest version
-shepctl update           # download, verify, reinstall core + plugins
+shepctl self info                 # installed core and bundle details
+shepctl self update --check       # installed vs latest version
+shepctl self update               # download, verify, reinstall core + plugins
 ```
 
 ### Building and publishing a bundle

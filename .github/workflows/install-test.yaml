@@ -84,10 +84,10 @@ jobs:
 
       - name: Update to bundle 1.1.0
         run: |
-          shepctl update --check | grep 'Update available'
-          shepctl -y update
+          shepctl self update --check | grep 'Update available'
+          shepctl -y self update
           grep -q 'version: 1.1.0' /opt/shepctl/bundle.yaml
-          shepctl update | grep 'Already up to date'
+          shepctl self update | grep 'Already up to date'
           shepctl plugin list | grep hello-plugin
 
       - name: Uninstall bundle

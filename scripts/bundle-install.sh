@@ -22,7 +22,7 @@ BOOT_VENV="$CORE_DIR/.venv"
 SKIP_DEPS=false
 PURGE=false
 
-# `shepctl update` hands over its download directory; drop it when done.
+# `shepctl self update` hands over its download directory; drop it when done.
 if [ -n "${SHPD_BUNDLE_TMPDIR:-}" ]; then
   case "$(basename "$SHPD_BUNDLE_TMPDIR")" in
     shpd-update-*) trap 'rm -rf -- "$SHPD_BUNDLE_TMPDIR"' EXIT ;;
@@ -122,7 +122,7 @@ do_install() {
     run_as_user "$shepctl" plugin install --force "$BUNDLE_DIR/$archive"
   done < <(manifest plugin-archives)
 
-  info "$name $version installed. Check for updates with: shepctl update --check"
+  info "$name $version installed. Check for updates with: shepctl self update --check"
 }
 
 do_uninstall() {

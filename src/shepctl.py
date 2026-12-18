@@ -282,12 +282,9 @@ def cli(
     }
 
     if ctx.obj is None:
-        # `plugin` and `update` must keep working when a plugin is broken
-        # (they are how you fix it), so they skip external plugin imports.
-        load_runtime_plugins = ctx.invoked_subcommand not in (
-            "plugin",
-            "update",
-        )
+        # Plugin administration and self-maintenance must keep working when
+        # a plugin is broken, so they skip external plugin imports.
+        load_runtime_plugins = ctx.invoked_subcommand not in ("plugin", "self")
         preloaded_runtime = ctx.meta.get("plugin_runtime_mng")
         if preloaded_runtime is None:
             ctx.obj = ShepherdMng(
@@ -1226,9 +1223,40 @@ def remove_plugin(shepherd: ShepherdMng, plugin_id: str):
 
 
 # =====================================================
-# UPDATE
+# SELF
 # =====================================================
-@cli.command(name="update")
+@cli.group(name="self", cls=PluginScopeGroup)
+def self_scope():
+    """Inspect and update this Shepherd installation."""
+    pass
+
+
+@self_scope.command(name="info")
+@click.pass_obj
+def self_info(shepherd: ShepherdMng):
+    """Show this Shepherd installation's version and bundle details."""
+    manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
+    if manifest_path is None:
+        Util.print(
+            f"{shepherd.configMng.constants.APP_NAME} "
+            f"{shepherd.configMng.constants.APP_VERSION}"
+        )
+        Util.print("Bundle: not installed from a bundle")
+        return
+
+    try:
+        mng = UpdateMng(manifest_path)
+    except UpdateError as e:
+        Util.print_error_and_die(f"Cannot read bundle manifest: {e}")
+        return
+
+    bundle = mng.manifest
+    Util.print(f"{shepherd.configMng.constants.APP_NAME} {bundle.core_version}")
+    Util.print(f"Bundle: {bundle.name} {bundle.version}")
+    Util.print(f"Update channel: {bundle.channel}")
+
+
+@self_scope.command(name="update")
 @click.option(
     "--check",
     "check_only",
@@ -1263,7 +1291,7 @@ def update(
     force: bool,
     with_deps: bool,
 ):
-    """Update a bundle installation (core + bundled plugins)."""
+    """Update this bundle installation (core + bundled plugins)."""
     manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
     if manifest_path is None:
         Util.print_error_and_die(

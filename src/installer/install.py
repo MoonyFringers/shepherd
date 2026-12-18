@@ -88,7 +88,10 @@ def cli(
     "--bundle-manifest",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
-    help="bundle.yaml to record in the install dir (enables `shepctl update`).",
+    help=(
+        "bundle.yaml to record in the install dir "
+        "(enables `shepctl self update`)."
+    ),
 )
 @click.pass_context
 def install(ctx: click.Context, bundle_manifest: Optional[Path]) -> None:

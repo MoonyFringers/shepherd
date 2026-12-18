@@ -5,7 +5,7 @@
 # Open-source: see LICENSE (AGPL-3.0-only).
 # Commercial: see LICENSE-COMMERCIAL or contact licensing@moonyfringers.net.
 
-"""``shepctl update``: refresh a bundle installation from its channel."""
+"""``shepctl self update``: refresh a bundle installation from its channel."""
 
 from __future__ import annotations
 
