@@ -1301,25 +1301,36 @@ def update(
         return
     try:
         mng = UpdateMng(manifest_path, channel=channel)
-        result = mng.check()
+        result = mng.check() if target_version is None or check_only else None
     except UpdateError as e:
         Util.print_error_and_die(f"Update check failed: {e}")
         return
 
-    Util.print(
-        f"{result.name}: installed {result.installed}, "
-        f"latest {result.latest}"
-    )
     if check_only:
+        assert result is not None
+        Util.print(
+            f"{result.name}: installed {result.installed}, "
+            f"latest {result.latest}"
+        )
         Util.print("Update available." if result.available else "Up to date.")
         return
 
-    target = target_version or result.latest
-    if target == result.installed and not force:
+    target = target_version or (result.latest if result is not None else "")
+    installed = mng.manifest.version
+    name = mng.manifest.name
+    if result is not None:
+        Util.print(
+            f"{result.name}: installed {result.installed}, "
+            f"latest {result.latest}"
+        )
+    else:
+        Util.print(f"{name}: installed {installed}, target {target}")
+
+    if target == installed and not force:
         Util.print("Already up to date.")
         return
     if not shepherd.cli_flags.get("yes") and not Util.confirm(
-        f"Install {result.name} {target} (replaces {result.installed})?"
+        f"Install {name} {target} (replaces {installed})?"
     ):
         Util.console.print("Aborted.", style="yellow")
         return
@@ -1331,7 +1342,7 @@ def update(
         shutil.rmtree(work_dir, ignore_errors=True)
         Util.print_error_and_die(f"Update failed: {e}")
         return
-    Util.print(f"Installing {result.name} {target}...")
+    Util.print(f"Installing {name} {target}...")
     mng.apply(bundle_root, work_dir, ensure_deps=with_deps)
 
 

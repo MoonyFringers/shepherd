@@ -2709,6 +2709,30 @@ def test_cli_update_installs_latest(
 
 
 @pytest.mark.shpd
+def test_cli_update_explicit_version_skips_latest_check(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    bundle_install: tuple[Path, str],
+    mocker: MockerFixture,
+):
+    _, channel = bundle_install
+    (Path(channel.removeprefix("file://")) / "LATEST").write_text(
+        "invalid version\n"
+    )
+    apply = mocker.patch("bundle.update.UpdateMng.apply")
+    check = mocker.patch("bundle.update.UpdateMng.check")
+
+    result = runner.invoke(cli, ["-y", "self", "update", "--version", "1.1.0"])
+
+    assert result.exit_code == 0, result.output
+    assert "installed 1.0.0, target 1.1.0" in result.output
+    check.assert_not_called()
+    bundle_root, work_dir = apply.call_args.args
+    assert bundle_root == work_dir / "extract" / "acme-shepherd-1.1.0"
+    shutil.rmtree(work_dir)
+
+
+@pytest.mark.shpd
 def test_cli_update_up_to_date_and_abort(
     shpd_conf: tuple[Path, Path],
     runner: CliRunner,
