@@ -2717,6 +2717,17 @@ def _named_vol(tag: str) -> object:
     )
 
 
+def _nfs_vol(tag: str) -> object:
+    return SimpleNamespace(
+        tag=tag,
+        driver="local",
+        driver_opts={"type": "nfs", "o": "addr=10.0.0.2", "device": ":/data"},
+        name=None,
+        external="false",
+        is_external=lambda: False,
+    )
+
+
 def _external_vol(tag: str, name: str) -> object:
     return SimpleNamespace(
         tag=tag,
@@ -2810,6 +2821,7 @@ def test_volume_streams_named_volume(mocker: MockerFixture) -> None:
     """
     env_cfg = _make_env_cfg_with_volumes([_named_vol("uploads")])
     env = DockerComposeEnv(mocker.Mock(), mocker.Mock(), env_cfg)
+    mocker.patch.object(env, "_docker_volume_exists", return_value=True)
 
     mock_popen = mocker.patch(
         "docker.docker_compose_env.subprocess.Popen",
@@ -2861,6 +2873,7 @@ def test_volume_streams_external_volume(mocker: MockerFixture) -> None:
         [_external_vol("ext_vol", "prod_db_backup")]
     )
     env = DockerComposeEnv(mocker.Mock(), mocker.Mock(), env_cfg)
+    mocker.patch.object(env, "_docker_volume_exists", return_value=True)
 
     mock_popen = mocker.patch(
         "docker.docker_compose_env.subprocess.Popen",
@@ -2874,6 +2887,34 @@ def test_volume_streams_external_volume(mocker: MockerFixture) -> None:
     assert tag == "ext_vol"
     cmd = mock_popen.call_args[0][0]
     assert "prod_db_backup:/mnt" in cmd
+
+
+@pytest.mark.env
+def test_volume_streams_skip_network_and_missing_volumes(
+    mocker: MockerFixture,
+) -> None:
+    """NFS-share mounts are never archived, and a named volume Docker does
+    not know is skipped instead of being auto-created by ``docker run``."""
+    env_cfg = _make_env_cfg_with_volumes(
+        [_nfs_vol("nfs_root"), _named_vol("uploads")]
+    )
+    env = DockerComposeEnv(mocker.Mock(), mocker.Mock(), env_cfg)
+    mock_run = mocker.patch(
+        "docker.docker_compose_env.subprocess.run",
+        return_value=mocker.Mock(returncode=1),
+    )
+    mock_popen = mocker.patch("docker.docker_compose_env.subprocess.Popen")
+
+    assert env.get_volume_tar_streams() == []
+
+    mock_popen.assert_not_called()
+    mock_run.assert_called_once()
+    assert mock_run.call_args[0][0] == [
+        "docker",
+        "volume",
+        "inspect",
+        "test-env_uploads",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -2985,6 +3026,22 @@ def test_restore_local_volumes_docker_error_raises(
 
     with pytest.raises(RuntimeError, match="Failed to restore Docker volume"):
         env.restore_local_volumes()
+
+
+@pytest.mark.env
+def test_restore_local_volumes_skips_network_mounts(
+    mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """NFS-share mounts are not recreated as plain local volumes."""
+    (tmp_path / "volumes" / "nfs_root").mkdir(parents=True)
+    env_cfg = _make_env_cfg_with_volumes([_nfs_vol("nfs_root")])
+    env = DockerComposeEnv(mocker.Mock(), mocker.Mock(), env_cfg)
+    mocker.patch.object(env, "get_path", return_value=str(tmp_path))
+    mock_run = mocker.patch("docker.docker_compose_env.subprocess.run")
+
+    env.restore_local_volumes()
+
+    mock_run.assert_not_called()
 
 
 @pytest.mark.env

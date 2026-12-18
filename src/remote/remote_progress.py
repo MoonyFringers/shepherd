@@ -273,12 +273,14 @@ def run_pull_with_progress(
     env_name: str,
     remote_name: Optional[str] = None,
     snapshot_id: Optional[str] = None,
+    environment_mng: Any = None,
 ) -> None:
     if not Util.console.is_terminal:
         mng.pull(
             env_name=env_name,
             remote_name=remote_name,
             snapshot_id=snapshot_id,
+            environment_mng=environment_mng,
         )
         return
 
@@ -292,6 +294,7 @@ def run_pull_with_progress(
             remote_name=remote_name,
             snapshot_id=snapshot_id,
             restore_hooks=hooks,
+            environment_mng=environment_mng,
         ),
         "Pulled",
     )

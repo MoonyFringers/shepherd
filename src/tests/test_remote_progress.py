@@ -129,15 +129,21 @@ def test_run_push_non_terminal_no_live_started() -> None:
 def test_run_pull_non_terminal_delegates_to_mng_pull() -> None:
     """Non-terminal: delegates to mng.pull with correct keyword args."""
     mng = _make_mng_mock()
+    env_mng = MagicMock()
 
     run_pull_with_progress(
-        mng, "my-env", remote_name="prod", snapshot_id="snap-1"
+        mng,
+        "my-env",
+        remote_name="prod",
+        snapshot_id="snap-1",
+        environment_mng=env_mng,
     )
 
     mng.pull.assert_called_once_with(
         env_name="my-env",
         remote_name="prod",
         snapshot_id="snap-1",
+        environment_mng=env_mng,
     )
 
 
@@ -328,6 +334,7 @@ def test_run_pull_terminal_invokes_hooks_and_prints_summary(
         remote_name: str | None = None,
         snapshot_id: str | None = None,
         restore_hooks: RestoreHooks | None = None,
+        environment_mng: object = None,
     ) -> None:
         if restore_hooks:
             restore_hooks.on_manifest(3, "snap-xyz")
@@ -374,6 +381,7 @@ def test_run_pull_terminal_on_chunk_before_manifest_is_safe(
         remote_name: str | None = None,
         snapshot_id: str | None = None,
         restore_hooks: RestoreHooks | None = None,
+        environment_mng: object = None,
     ) -> None:
         if restore_hooks:
             # call on_chunk before on_manifest — task_holder is still empty

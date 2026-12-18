@@ -1636,6 +1636,43 @@ def _parse_environment(item: Any) -> EnvironmentCfg:
     )
 
 
+def env_cfg_to_portable_dict(env_cfg: EnvironmentCfg) -> dict[str, Any]:
+    """Serialize *env_cfg* for embedding in a remote snapshot.
+
+    Placeholders are kept unresolved so the env re-resolves against the
+    pulling host's own values. Host-local state is dropped: the
+    tracking remote, the dehydrated flag, and every rendered-compose
+    runtime cache (which may carry secrets).
+    """
+    data = cast(dict[str, Any], cfg_asdict(env_cfg, raw=True))
+    data.pop("tracking_remote", None)
+    data.pop("dehydrated", None)
+
+    def _drop_rendered(node: Any) -> None:
+        if isinstance(node, dict):
+            node_dict = cast(dict[str, Any], node)
+            status = node_dict.get("status")
+            if isinstance(status, dict):
+                status_dict = cast(dict[str, Any], status)
+                status_dict["active"] = False
+                status_dict["rendered_config"] = None
+            for value in node_dict.values():
+                _drop_rendered(value)
+        elif isinstance(node, list):
+            for item in cast(list[Any], node):
+                _drop_rendered(item)
+
+    _drop_rendered(data)
+    return data
+
+
+def env_cfg_from_portable_dict(
+    data: dict[str, Any], tag: str
+) -> EnvironmentCfg:
+    """Inverse of :func:`env_cfg_to_portable_dict`, re-tagged *tag*."""
+    return _parse_environment({**data, "tag": tag})
+
+
 def parse_plugin_descriptor(yaml_str: str) -> PluginDescriptorCfg:
     """
     Parse a plugin descriptor YAML into the strongly typed descriptor model.

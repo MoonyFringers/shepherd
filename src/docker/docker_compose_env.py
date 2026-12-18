@@ -101,6 +101,24 @@ def _is_bind_mount(vol: VolumeCfg) -> bool:
     )
 
 
+_NETWORK_FS_TYPES = frozenset({"nfs", "nfs4", "cifs", "smb", "smb3"})
+
+
+def _is_network_mount(vol: VolumeCfg) -> bool:
+    """Return True when *vol* is a local-driver mount of a network share.
+
+    Such a volume only holds a mount definition: its data lives on the
+    remote share (often another service of the same env whose data dir is
+    already part of the env directory), and with the env stopped the share
+    may not even be reachable. It is neither archived nor restored.
+    """
+    return bool(
+        vol.driver in (None, "local")
+        and vol.driver_opts
+        and str(vol.driver_opts.get("type", "")).lower() in _NETWORK_FS_TYPES
+    )
+
+
 class _ProcStream:
     """Wraps subprocess stdout; calls ``proc.wait()`` on close.
 
@@ -210,12 +228,17 @@ class DockerComposeEnv(Environment):
         ``allow_sudo=True`` *and* the path is not fully readable by the
         current process).  Named and external volumes are streamed via a
         temporary ``docker run`` container so no knowledge of Docker's
-        internal volume storage layout is required.
+        internal volume storage layout is required.  Network-share mounts
+        and named volumes Docker does not know yet (env never started) are
+        skipped: there is no local data to archive, and streaming a missing
+        volume would make ``docker run`` silently create an empty one.
         """
         if not self.envCfg.volumes:
             return []
         result: list[tuple[str, IO[bytes]]] = []
         for vol in self.envCfg.volumes:
+            if _is_network_mount(vol):
+                continue
             if _is_bind_mount(vol):
                 assert vol.driver_opts is not None
                 device = vol.driver_opts.get("device", "")
@@ -224,10 +247,22 @@ class DockerComposeEnv(Environment):
                 )
             else:
                 vol_name = self._resolved_volume_name(vol)
+                if not self._docker_volume_exists(vol_name):
+                    continue
                 result.append(
                     (vol.tag, self._docker_volume_tar_stream(vol_name))
                 )
         return result
+
+    def _docker_volume_exists(self, vol_name: str) -> bool:
+        return (
+            subprocess.run(
+                ["docker", "volume", "inspect", vol_name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
 
     def _is_path_tree_readable(self, path: str) -> bool:
         return Util.is_tree_readable(path)
@@ -285,7 +320,7 @@ class DockerComposeEnv(Environment):
     @override
     def restore_local_volumes(self) -> None:
         for vol in self.envCfg.volumes or []:
-            if _is_bind_mount(vol):
+            if _is_bind_mount(vol) or _is_network_mount(vol):
                 continue
             vol_name = self._resolved_volume_name(vol)
             src = os.path.join(self.get_path(), "volumes", vol.tag)

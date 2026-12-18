@@ -96,6 +96,28 @@ shepctl env hydrate [env-tag] [--remote=<name>] [--snapshot-id=<id>]
 shepctl env dehydrate [env-tag]
 ```
 
+What a snapshot contains:
+
+- The env directory, restored back into `<envs_path>/<env-tag>/` (it is
+  stored under an `env/` prefix inside the snapshot tar).
+- Bind-mount and Docker named/external volumes, under `volumes/<tag>/`.
+  Named volumes are recreated from there on `pull`/`hydrate`. Volumes
+  that only mount a network share (`driver_opts.type` `nfs`, `nfs4`,
+  `cifs`, `smb`, `smb3`) are skipped: their data lives on the share,
+  typically another service's data directory inside the env dir.
+- The env's own config (template, factory, services, volumes, …) with
+  placeholders unresolved, recorded in the snapshot manifest, so
+  `env pull` registers a fully usable env on another host (the plugins
+  providing its templates/factories must be installed there). Host-local
+  state — tracking remote, dehydrated flag, rendered compose caches — is
+  not recorded. Snapshots taken before this was recorded still pull, but
+  register a bare config entry.
+
+Files that need `sudo` to read (e.g. container-owned database files) are
+archived after an explicit prompt; they are restored owned by the
+invoking user, so containers that need specific ownership must fix it on
+start (the official Postgres image does).
+
 State transitions:
 
 ```text

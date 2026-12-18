@@ -433,6 +433,91 @@ def test_dehydrate_hydrate_roundtrip(
     assert (envs_path / "rt-env").exists()
 
 
+@pytest.mark.shpd
+def test_pull_restores_layout_config_and_volumes(
+    fake_remote_backend: FakeRemoteBackend,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Pulled data lands in the env dir itself (not under the snapshot's
+    ``env/`` arc prefix), the env config is rebuilt from the manifest
+    minus host-local state, and backend volumes are restored."""
+    from config.config import EntityStatus
+
+    env_dir = tmp_path / "envs" / "my-env"
+    (env_dir / "db" / "data").mkdir(parents=True)
+    (env_dir / "db" / "data" / "pg.dat").write_bytes(b"rows" * 100)
+    (env_dir / ".shpd.values").write_text("k=v\n")
+    (env_dir / "link").hardlink_to(env_dir / ".shpd.values")
+    env_cfg = _make_env_cfg()
+    env_cfg.template = "lo/${tmpl}"
+    env_cfg.tracking_remote = "elsewhere"
+    env_cfg.status = EntityStatus(
+        active=True, rendered_config={"ungated": "PASSWORD=x"}
+    )
+
+    push_mng, env_mng = _make_push_mng(
+        fake_remote_backend, env_cfg, str(env_dir)
+    )
+    push_mng.push("my-env", env_mng, remote_name="test-ftp")
+
+    fresh = tmp_path / "fresh"
+    pull_mng = _make_pull_mng(fake_remote_backend, str(fresh))
+    env_mock = MagicMock()
+    pull_env_mng = MagicMock()
+    pull_env_mng.get_environment_from_cfg.return_value = env_mock
+    pull_mng.pull(
+        "my-env", remote_name="test-ftp", environment_mng=pull_env_mng
+    )
+
+    restored = fresh / "my-env"
+    assert (restored / "db" / "data" / "pg.dat").read_bytes() == b"rows" * 100
+    assert (restored / ".shpd.values").read_text() == "k=v\n"
+    assert (restored / "link").read_text() == "k=v\n"
+    assert not (restored / "env").exists()
+
+    saved: EnvironmentCfg = pull_mng.configMng.add_or_set_environment.call_args[0][1]  # type: ignore[union-attr]
+    assert object.__getattribute__(saved, "template") == "lo/${tmpl}"
+    assert saved.factory == "docker-compose"
+    assert saved.tracking_remote == "test-ftp"
+    assert saved.dehydrated is False
+    assert saved.status.active is False
+    assert saved.status.rendered_config is None
+    env_mock.restore_local_volumes.assert_called_once()
+
+
+@pytest.mark.shpd
+def test_pull_legacy_manifest_without_env_config(
+    fake_remote_backend: FakeRemoteBackend,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Snapshots taken before the env config was recorded still pull,
+    registering a bare entry and skipping volume restore."""
+    env_dir = tmp_path / "envs" / "my-env"
+    env_dir.mkdir(parents=True)
+    (env_dir / "f.txt").write_bytes(b"x" * 64)
+    push_mng, env_mng = _make_push_mng(
+        fake_remote_backend, _make_env_cfg(), str(env_dir)
+    )
+    push_mng.push("my-env", env_mng, remote_name="test-ftp")
+    for key in list(fake_remote_backend._store):
+        if key.startswith("envs/my-env/snapshots/"):
+            data = json.loads(fake_remote_backend._store[key])
+            del data["env_config"]
+            fake_remote_backend._store[key] = json.dumps(data).encode()
+
+    pull_mng = _make_pull_mng(fake_remote_backend, str(tmp_path / "fresh"))
+    pull_env_mng = MagicMock()
+    pull_mng.pull(
+        "my-env", remote_name="test-ftp", environment_mng=pull_env_mng
+    )
+
+    saved: EnvironmentCfg = pull_mng.configMng.add_or_set_environment.call_args[0][1]  # type: ignore[union-attr]
+    assert saved.template == ""
+    assert saved.tracking_remote == "test-ftp"
+    pull_env_mng.get_environment_from_cfg.assert_not_called()
+    assert (tmp_path / "fresh" / "my-env" / "f.txt").exists()
+
+
 # ---------------------------------------------------------------------------
 # prune
 # ---------------------------------------------------------------------------

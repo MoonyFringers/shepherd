@@ -816,6 +816,7 @@ def pull_env(
         env_name=env_tag,
         remote_name=remote_name,
         snapshot_id=snapshot_id,
+        environment_mng=shepherd.environmentMng,
     )
 
 

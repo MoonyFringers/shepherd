@@ -22,7 +22,12 @@ import click
 import zstandard
 
 from config import ConfigMng
-from config.config import EnvironmentCfg, RemoteCfg
+from config.config import (
+    EnvironmentCfg,
+    RemoteCfg,
+    env_cfg_from_portable_dict,
+    env_cfg_to_portable_dict,
+)
 from storage.chunker import Chunker
 from storage.local_cache import LocalChunkCache, NullLocalChunkCache
 from storage.snapshot import (
@@ -52,6 +57,34 @@ def _utcnow() -> str:
         .isoformat(timespec="seconds")
         .replace("+00:00", "Z")
     )
+
+
+_ENV_ARC_PREFIX = "env/"
+
+
+def _strip_env_prefix(name: str) -> str:
+    if name.startswith(_ENV_ARC_PREFIX):
+        return name[len(_ENV_ARC_PREFIX) :]
+    return name
+
+
+def _relocate_member(member: tarfile.TarInfo) -> bool:
+    """Map a snapshot tar entry onto its path relative to the env dir.
+
+    Snapshots store the env directory under ``env/`` (see
+    :class:`~storage.tar_stream.TarStreamProducer`), so that prefix is
+    stripped and the data lands back in the env dir itself; ``volumes/<tag>``
+    entries are kept as-is for ``Environment.restore_local_volumes``.
+    Returns ``False`` for the ``env`` root entry itself, which maps onto
+    the destination directory and is skipped.
+    """
+    name = member.name.rstrip("/")
+    if name in ("env", "./env"):
+        return False
+    member.name = _strip_env_prefix(name.removeprefix("./"))
+    if member.islnk():
+        member.linkname = _strip_env_prefix(member.linkname.removeprefix("./"))
+    return True
 
 
 class RemoteMng:
@@ -419,6 +452,7 @@ class RemoteMng:
                 total_size_bytes=total_raw,
                 stored_size_bytes=total_stored,
                 labels=list(labels or []),
+                env_config=env_cfg_to_portable_dict(env_cfg),
             )
             manifest_bytes = json.dumps(manifest.to_dict(), indent=2).encode()
             snapshot_id = SnapshotManifest.build_id(now, manifest_bytes)
@@ -617,7 +651,10 @@ class RemoteMng:
         try:
             with os.fdopen(r_fd, "rb") as rf:
                 with tarfile.open(fileobj=rf, mode="r|") as tf:
-                    tf.extractall(path=dest_dir, filter="data")
+                    for member in tf:
+                        if not _relocate_member(member):
+                            continue
+                        tf.extract(member, path=dest_dir, filter="data")
         finally:
             t.join()
             if exc_holder:
@@ -631,6 +668,7 @@ class RemoteMng:
         remote_name: Optional[str] = None,
         snapshot_id: Optional[str] = None,
         restore_hooks: Optional[RestoreHooks] = None,
+        environment_mng: Optional["EnvironmentMng"] = None,
     ) -> None:
         """Create a local environment entry from a remote snapshot.
 
@@ -643,6 +681,9 @@ class RemoteMng:
         :param remote_name: Remote to pull from, or ``None`` for the default.
         :param snapshot_id: Specific snapshot to restore, or ``None`` for the
             latest.
+        :param environment_mng: Used to repopulate backend-managed volumes
+            once the env config is registered (snapshots recording their
+            env config only). When ``None``, that step is skipped.
         :raises click.UsageError: If the env is already registered locally.
         """
         if self.configMng.get_environment(env_name) is not None:
@@ -665,18 +706,27 @@ class RemoteMng:
                 backend, manifest, dest_dir, cache, restore_hooks
             )
 
-        env_cfg = EnvironmentCfg(
-            tag=env_name,
-            template="",
-            factory="",
-            services=None,
-            probes=None,
-            networks=None,
-            volumes=None,
-            tracking_remote=remote_cfg.name,
-            dehydrated=False,
-        )
+        if manifest.env_config is not None:
+            env_cfg = env_cfg_from_portable_dict(manifest.env_config, env_name)
+        else:
+            env_cfg = EnvironmentCfg(
+                tag=env_name,
+                template="",
+                factory="",
+                services=None,
+                probes=None,
+                networks=None,
+                volumes=None,
+            )
+        env_cfg.tracking_remote = remote_cfg.name
+        env_cfg.dehydrated = False
         self.configMng.add_or_set_environment(env_name, env_cfg)
+
+        if environment_mng is not None and manifest.env_config is not None:
+            env: "Environment" = environment_mng.get_environment_from_cfg(
+                env_cfg
+            )
+            env.restore_local_volumes()
 
         if restore_hooks:
             restore_hooks.on_complete(
