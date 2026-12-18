@@ -289,7 +289,7 @@ def test_pull_creates_env(
     pull_mng = _make_pull_mng(backend_cfg, fresh_envs)
     pull_mng.pull(env_name, remote_name=backend_cfg.name)
 
-    restored = Path(fresh_envs) / env_name / "env" / "sentinel.bin"
+    restored = Path(fresh_envs) / env_name / "sentinel.bin"
     assert restored.exists(), f"restored file not found at {restored}"
     assert restored.read_bytes() == sentinel_data
 
@@ -350,7 +350,7 @@ def test_hydrate_restores_data(
     )
     hydrate_mng.hydrate(env_name, remote_name=backend_cfg.name)
 
-    restored = Path(envs_path) / env_name / "env" / "sentinel.bin"
+    restored = env_dir / "sentinel.bin"
     assert restored.exists(), f"restored file not found at {restored}"
     assert restored.read_bytes() == sentinel_data
 
