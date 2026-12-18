@@ -331,10 +331,12 @@ class Resolvable:
             if root not in refMap:
                 return match.group(0)  # return untouched
             target = refMap[root]
+            path = parts[1] if len(parts) > 1 else ""
             try:
-                return cast(
-                    str, glom(target, parts[1] if len(parts) > 1 else "")
-                )
+                found, value = Resolvable._lookup_ref_leaf(target, path)
+                if found:
+                    return value
+                return cast(str, glom(target, path))
             except Exception:
                 return match.group(0)
 
@@ -342,6 +344,42 @@ class Resolvable:
         s = VAR_RE.sub(var_repl, s)
         s = REF_RE.sub(ref_repl, s)
         return s
+
+    @staticmethod
+    def _lookup_ref_leaf(target: "Resolvable", path: str) -> tuple[bool, str]:
+        """Resolve a `#{root.path}` string leaf by walking raw values.
+
+        Only the referenced leaf is resolved: going through attribute
+        access would resolve every intermediate dict/list in full, so a
+        property referencing a sibling property (`#{svc.properties.x}`
+        inside `svc.properties`) would recurse without bound. Returns
+        `(False, "")` for non-string leaves so the caller can fall back.
+        """
+        if not path:
+            return False, ""
+        obj: Any = target
+        owner = target
+        field_name: Optional[str] = None
+        for seg in path.split("."):
+            if is_dataclass(obj) and isinstance(obj, Resolvable):
+                owner = obj
+                field_name = seg
+                obj = object.__getattribute__(obj, seg)
+            elif isinstance(obj, dict):
+                obj = cast(dict[str, Any], obj)[seg]
+                field_name = None
+            elif isinstance(obj, list):
+                obj = cast(list[Any], obj)[int(seg)]
+                field_name = None
+            else:
+                return False, ""
+        if not isinstance(obj, str):
+            return False, ""
+        if not owner.is_resolved():
+            return True, obj
+        if field_name is not None:
+            return True, owner._expand_path(field_name, obj)
+        return True, owner._resolve_str(obj)
 
     def _expand_path(self, name: str, value: str) -> str:
         """Expand paths if field name ends with '_path'."""
