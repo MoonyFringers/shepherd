@@ -20,8 +20,6 @@ from collections import deque
 from dataclasses import dataclass
 from typing import IO, Any, Callable, Optional
 
-import yaml
-
 from config import ConfigMng, EnvironmentCfg, EnvironmentTemplateCfg
 from config.config import ContainerCfg, EndpointCfg, ServiceCfg, StartCfg
 from ingress import (
@@ -36,6 +34,7 @@ from service import Service, ServiceFactory
 from tls import CertificateAuthorityMng
 from util import Util
 from util.constants import DEFAULT_COMPOSE_COMMAND_LOG_LIMIT
+from util.yaml_loader import safe_load
 
 from .render import (
     EndpointsStatus,
@@ -1268,7 +1267,7 @@ class EnvironmentMng:
                 else:
                     rendered = env.render_target_merged(resolved)
                 if output == "json":
-                    return json.dumps(yaml.safe_load(rendered), indent=2)
+                    return json.dumps(safe_load(rendered), indent=2)
                 return rendered
             if output == "json":
                 return env.envCfg.get_json(resolved)

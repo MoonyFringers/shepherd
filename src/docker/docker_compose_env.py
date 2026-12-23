@@ -29,6 +29,7 @@ from environment.environment import (
 )
 from service import ServiceFactory
 from util.util import Util
+from util.yaml_loader import safe_load
 
 from .docker_compose_util import (
     compose_project_name,
@@ -726,9 +727,7 @@ class DockerComposeEnv(Environment):
                     }
                 compose_config = gated_compose_config[probe_key]
 
-                svc_yaml = yaml.safe_load(
-                    svc.render_target_impl(resolved=resolved)
-                )
+                svc_yaml = safe_load(svc.render_target_impl(resolved=resolved))
                 compose_config["services"].update(svc_yaml["services"])
 
             # --- Render YAML ---
@@ -752,7 +751,7 @@ class DockerComposeEnv(Environment):
         if not base_yaml:
             return ""
 
-        base_cfg = cast(dict[str, Any], yaml.safe_load(base_yaml) or {})
+        base_cfg = cast(dict[str, Any], safe_load(base_yaml) or {})
         base_services = cast(
             dict[str, Any], base_cfg.setdefault("services", {})
         )
@@ -764,7 +763,7 @@ class DockerComposeEnv(Environment):
         for gate_key, gate_yaml in rendered.items():
             if gate_key == "ungated":
                 continue
-            gate_cfg = cast(dict[str, Any], yaml.safe_load(gate_yaml) or {})
+            gate_cfg = cast(dict[str, Any], safe_load(gate_yaml) or {})
             base_services.update(gate_cfg.get("services") or {})
             base_networks.update(gate_cfg.get("networks") or {})
             base_volumes.update(gate_cfg.get("volumes") or {})
@@ -984,7 +983,7 @@ class DockerComposeEnv(Environment):
         entries: list[tuple[str, str, str]] = []
         seen_images: set[str] = set()
         for compose_yaml in compose_stack:
-            config = cast(dict[str, Any], yaml.safe_load(compose_yaml))
+            config = cast(dict[str, Any], safe_load(compose_yaml))
             services = cast(
                 dict[str, dict[str, Any]], config.get("services") or {}
             )

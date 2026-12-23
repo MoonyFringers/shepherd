@@ -19,6 +19,7 @@ from glom import glom  # type: ignore[import]
 from ingress.provider import allocate_ports
 from util import Constants, Util
 from util.constants import read_app_version
+from util.yaml_loader import safe_load
 
 # Regular expression for variables in .shpd.conf or environment variables
 # es: ${VAR_NAME}
@@ -1679,7 +1680,7 @@ def parse_plugin_descriptor(yaml_str: str) -> PluginDescriptorCfg:
     Parse a plugin descriptor YAML into the strongly typed descriptor model.
     """
 
-    data = yaml.safe_load(yaml_str)
+    data = safe_load(yaml_str)
     if not isinstance(data, dict):
         raise ValueError("Plugin descriptor must be a YAML mapping.")
     descriptor = cast(dict[str, Any], data)
@@ -1792,7 +1793,7 @@ def parse_config(yaml_str: str) -> Config:
     into canonical string flags for fields managed via `boolify`.
     """
 
-    data = yaml.safe_load(yaml_str)
+    data = safe_load(yaml_str)
 
     return Config(
         env_templates=[
@@ -2037,7 +2038,7 @@ class ConfigMng:
         :raises ValueError: If the configuration file is malformed.
         """
         with open(self.constants.SHPD_CONFIG_FILE, "r", encoding="utf-8") as f:
-            config_data = yaml.safe_load(f)
+            config_data = safe_load(f)
 
         # Reparse through model constructors to normalize defaults/types.
         config = parse_config(yaml.dump(config_data, sort_keys=False))
@@ -2123,9 +2124,7 @@ class ConfigMng:
             for gate, compose_yaml in list(rendered_config.items()):
                 if not isinstance(compose_yaml, str):
                     continue
-                compose = cast(
-                    dict[str, Any], yaml.safe_load(compose_yaml) or {}
-                )
+                compose = cast(dict[str, Any], safe_load(compose_yaml) or {})
                 services = cast(dict[str, Any], compose.get("services") or {})
                 for service_value in services.values():
                     if not isinstance(service_value, dict):

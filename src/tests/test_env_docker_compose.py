@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -524,6 +525,22 @@ def test_env_render_target_compose_env_ext_net(
         sort_keys=True,
     )
     assert y1 == y2
+
+
+@pytest.mark.docker
+def test_env_target_as_json_equals_yaml(
+    shpd_conf: tuple[Path, Path], runner: CliRunner
+):
+    shpd_path = shpd_conf[0]
+    shpd_path.mkdir(parents=True, exist_ok=True)
+    (shpd_path / ".shpd.yaml").write_text(
+        read_fixture("env_docker", "shpd.yaml")
+    )
+
+    as_yaml = runner.invoke(cli, ["env", "get", "test-1", "-oyaml", "-t"])
+    as_json = runner.invoke(cli, ["env", "get", "test-1", "-ojson", "-t"])
+    assert as_json.exit_code == 0
+    assert json.loads(as_json.output) == yaml.safe_load(as_yaml.output)
 
 
 @pytest.mark.docker

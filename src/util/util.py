@@ -22,6 +22,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .constants import Constants
+from .yaml_loader import safe_load
 
 JustifyMethod = Literal["default", "left", "center", "right", "full"]
 ColumnJustify = Literal["left", "center", "right"]
@@ -407,7 +408,7 @@ class Util:
         if os.path.exists(config_file_path):
             try:
                 with open(config_file_path, "r", encoding="utf-8") as f:
-                    yaml.safe_load(f)
+                    safe_load(f)
             except (yaml.YAMLError, OSError) as e:
                 Util.print_error_and_die(
                     f"Invalid config file: {config_file_path}\nError: {e}"
