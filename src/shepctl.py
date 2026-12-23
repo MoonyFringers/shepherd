@@ -6,6 +6,8 @@
 # Commercial: see LICENSE-COMMERCIAL or contact licensing@moonyfringers.net.
 
 
+from __future__ import annotations
+
 import builtins
 import functools
 import logging
@@ -14,18 +16,11 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
 import click
 import yaml
-from packaging.version import Version
 
-from bundle.update import (
-    TMPDIR_PREFIX,
-    UpdateError,
-    UpdateMng,
-    find_installed_manifest,
-)
 from completion import CompletionMng
 from config import ConfigMng, EnvironmentCfg
 from config.config import RemoteCfg
@@ -40,7 +35,6 @@ from remote.remote_progress import (
     run_push_with_progress,
 )
 from service import ServiceMng
-from tls import CaNotInitializedError, CertificateAuthorityMng
 from util import Util, setup_logging
 from util.constants import DEFAULT_COMPOSE_COMMAND_LOG_LIMIT
 
@@ -55,6 +49,10 @@ def _load_startup_config(config_mng: ConfigMng) -> None:
             f"Invalid config file: {config_mng.constants.SHPD_CONFIG_FILE}\n"
             f"Error: {exc}"
         )
+
+
+if TYPE_CHECKING:
+    from tls import CertificateAuthorityMng
 
 
 class ShepherdMng:
@@ -111,7 +109,7 @@ class ShepherdMng:
             ).render_target(resolved=True),
         )
         self.remoteMng = RemoteMng(self.configMng)
-        self.tlsMng = CertificateAuthorityMng(self.configMng)
+        self._tls_mng: Optional[CertificateAuthorityMng] = None
         self.pluginRuntimeMng = plugin_runtime_mng
         if self.pluginRuntimeMng is None and load_runtime_plugins:
             self.pluginRuntimeMng = PluginRuntimeMng(
@@ -138,6 +136,14 @@ class ShepherdMng:
             ),
             self.remoteMng,
         )
+
+    @property
+    def tlsMng(self) -> CertificateAuthorityMng:
+        if self._tls_mng is None:
+            from tls import CertificateAuthorityMng
+
+            self._tls_mng = CertificateAuthorityMng(self.configMng)
+        return self._tls_mng
 
 
 def _load_plugin_runtime_for_click(ctx: click.Context) -> PluginRuntimeMng:
@@ -1246,6 +1252,8 @@ def self_scope():
 @click.pass_obj
 def self_info(shepherd: ShepherdMng):
     """Show this Shepherd installation's version and bundle details."""
+    from bundle.update import UpdateError, UpdateMng, find_installed_manifest
+
     manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
     if manifest_path is None:
         Util.print(
@@ -1303,6 +1311,15 @@ def update(
     with_deps: bool,
 ):
     """Update this bundle installation (core + bundled plugins)."""
+    from packaging.version import Version
+
+    from bundle.update import (
+        TMPDIR_PREFIX,
+        UpdateError,
+        UpdateMng,
+        find_installed_manifest,
+    )
+
     manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
     if manifest_path is None:
         Util.print_error_and_die(
@@ -1686,6 +1703,8 @@ def tls():
 @click.pass_obj
 def fingerprint_tls(shepherd: ShepherdMng) -> None:
     """Show the local CA's SHA-256 fingerprint."""
+    from tls import CaNotInitializedError
+
     try:
         fingerprint = shepherd.tlsMng.fingerprint()
     except CaNotInitializedError as exc:

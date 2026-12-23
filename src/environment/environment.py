@@ -31,7 +31,6 @@ from ingress import (
     allocate_ports,
 )
 from service import Service, ServiceFactory
-from tls import CertificateAuthorityMng
 from util import Util
 from util.constants import DEFAULT_COMPOSE_COMMAND_LOG_LIMIT
 from util.yaml_loader import safe_load
@@ -277,6 +276,8 @@ class Environment(ABC):
         ]
         if not ingress_containers:
             return None
+
+        from tls import CertificateAuthorityMng
 
         ca_mng = CertificateAuthorityMng(self.configMng)
         cert_path, key_path = ca_mng.leaf_cert_paths(self.envCfg.tag)
@@ -804,6 +805,8 @@ class Environment(ABC):
         # hostname that no longer resolves to this environment.
         self.envCfg.status.rendered_config = None
         if self.envCfg.ingress is not None:
+            from tls import CertificateAuthorityMng
+
             CertificateAuthorityMng(self.configMng).remove_leaf_cert(old_tag)
         self.sync_config()
 
@@ -1017,6 +1020,8 @@ class EnvironmentMng:
             self._delete_environment_dir(env.get_path())
             self.configMng.remove_environment(env.envCfg.tag)
             if envCfg.ingress is not None:
+                from tls import CertificateAuthorityMng
+
                 CertificateAuthorityMng(self.configMng).remove_leaf_cert(
                     env.envCfg.tag
                 )

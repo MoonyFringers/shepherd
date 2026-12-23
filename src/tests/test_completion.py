@@ -1911,3 +1911,55 @@ def test_completion_snapshot_id_defaults_to_checked_out_env(
 
     mocker.patch.object(ConfigMng, "get_active_environment", return_value=None)
     assert sm.completionMng.get_completions(args) == []
+
+
+@pytest.mark.parametrize(
+    "args", [["env"], ["env", "up", ""], ["svc", "up", ""]]
+)
+def test_local_completion_does_not_import_remote_or_tls_dependencies(
+    tmp_path: Path, args: list[str]
+) -> None:
+    import json
+    import subprocess
+    import sys
+
+    values = tmp_path / "values.conf"
+    values.write_text(
+        read_fixture("completion", "values.conf").replace(
+            "${test_path}", str(tmp_path)
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".shpd.yaml").write_text(
+        read_fixture("completion", "shpd.yaml"), encoding="utf-8"
+    )
+    src = Path(__file__).resolve().parents[1]
+    script = """
+import json, runpy, sys
+sys.argv = [sys.argv[1], '__complete', *json.loads(sys.argv[2])]
+try:
+    runpy.run_path(sys.argv[0], run_name='__main__')
+except SystemExit as exc:
+    if exc.code not in (0, None):
+        raise
+for name in ('paramiko', 'requests', 'urllib3', 'cryptography',
+             'urllib.request', 'ftplib'):
+    if name in sys.modules:
+        raise AssertionError(name + ' was imported')
+"""
+    env = os.environ.copy()
+    env.update(SHPD_CONF=str(values), HOME=str(tmp_path), PYTHONPATH=str(src))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(src / "shepctl.py"),
+            json.dumps(args),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

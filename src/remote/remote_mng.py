@@ -40,9 +40,6 @@ from storage.tar_stream import TarStreamProducer
 from util import Util
 
 from .backend import RemoteBackend
-from .ftp_backend import FTPBackend
-from .registry_backend import RegistryBackend
-from .sftp_backend import SFTPBackend
 
 if TYPE_CHECKING:
     from environment.environment import Environment, EnvironmentMng
@@ -176,6 +173,8 @@ class RemoteMng:
         root_path: str = cfg.root_path or "/"
 
         if cfg.type == "ftp":
+            from .ftp_backend import FTPBackend
+
             return FTPBackend(
                 host=host,
                 port=port if port is not None else 21,
@@ -185,6 +184,8 @@ class RemoteMng:
             )
 
         if cfg.type == "sftp":
+            from .sftp_backend import SFTPBackend
+
             return SFTPBackend(
                 host=host,
                 port=port if port is not None else 22,
@@ -195,6 +196,8 @@ class RemoteMng:
             )
 
         if cfg.type == "registry":
+            from .registry_backend import RegistryBackend
+
             properties = cfg.properties or {}
             registry_host = host
             if port is not None:

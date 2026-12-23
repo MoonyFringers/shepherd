@@ -290,7 +290,7 @@ def test_build_backend_ftp_default_port() -> None:
         password="p",
         root_path="/shpd",
     )
-    with patch("remote.remote_mng.FTPBackend") as MockFTP:
+    with patch("remote.ftp_backend.FTPBackend") as MockFTP:
         _mng()._build_backend(cfg)
     MockFTP.assert_called_once_with(
         host="ftp.example.com",
@@ -313,7 +313,7 @@ def test_build_backend_ftp_explicit_port() -> None:
         password="p",
         root_path="/shpd",
     )
-    with patch("remote.remote_mng.FTPBackend") as MockFTP:
+    with patch("remote.ftp_backend.FTPBackend") as MockFTP:
         _mng()._build_backend(cfg)
     MockFTP.assert_called_once_with(
         host="ftp.example.com",
@@ -334,7 +334,7 @@ def test_build_backend_sftp_default_port() -> None:
         user="u",
         root_path="/shpd",
     )
-    with patch("remote.remote_mng.SFTPBackend") as MockSFTP:
+    with patch("remote.sftp_backend.SFTPBackend") as MockSFTP:
         _mng()._build_backend(cfg)
     MockSFTP.assert_called_once_with(
         host="sftp.example.com",
@@ -358,7 +358,7 @@ def test_build_backend_sftp_with_identity_file() -> None:
         identity_file="/home/u/.ssh/id_ed25519",
         root_path="/shpd",
     )
-    with patch("remote.remote_mng.SFTPBackend") as MockSFTP:
+    with patch("remote.sftp_backend.SFTPBackend") as MockSFTP:
         _mng()._build_backend(cfg)
     MockSFTP.assert_called_once_with(
         host="sftp.example.com",
@@ -381,7 +381,7 @@ def test_build_backend_sftp_empty_identity_file_treated_as_none() -> None:
         identity_file="",
         root_path="/shpd",
     )
-    with patch("remote.remote_mng.SFTPBackend") as MockSFTP:
+    with patch("remote.sftp_backend.SFTPBackend") as MockSFTP:
         _mng()._build_backend(cfg)
     MockSFTP.assert_called_once_with(
         host="sftp.example.com",
@@ -419,7 +419,7 @@ def test_build_backend_does_not_mutate_original_cfg() -> None:
         root_path="/shpd",
     )
     resolved_before = cfg.is_resolved()
-    with patch("remote.remote_mng.FTPBackend"):
+    with patch("remote.ftp_backend.FTPBackend"):
         _mng()._build_backend(cfg)
     assert cfg.is_resolved() == resolved_before
 
@@ -1861,3 +1861,14 @@ def test_build_backend_unknown_type_raises() -> None:
 
     with pytest.raises(click.UsageError):
         mng._build_backend(cfg)
+
+
+def test_build_registry_backend() -> None:
+    cfg = RemoteCfg(
+        name="registry", type="registry", host="example.com", root_path="repo"
+    )
+    from remote.registry_backend import RegistryBackend
+
+    backend = _mng()._build_backend(cfg)
+    assert isinstance(backend, RegistryBackend)
+    backend.close()

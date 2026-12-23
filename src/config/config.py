@@ -14,7 +14,6 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Dict, Iterable, Match, Optional, cast
 
 import yaml
-from glom import glom  # type: ignore[import]
 
 from ingress.provider import allocate_ports
 from util import Constants, Util
@@ -338,6 +337,8 @@ class Resolvable:
                 found, value = Resolvable._lookup_ref_leaf(target, path)
                 if found:
                     return value
+                from glom import glom  # type: ignore[import]
+
                 return cast(str, glom(target, path))
             except Exception:
                 return match.group(0)
