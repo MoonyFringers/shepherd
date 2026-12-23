@@ -32,6 +32,7 @@ from .completion_cache import (
     read_entry,
     write_entry,
 )
+from .remote_lookup import REFRESH_TIMEOUT_SECONDS, RemoteLookup
 
 if TYPE_CHECKING:
     from config import ConfigMng
@@ -42,7 +43,10 @@ if TYPE_CHECKING:
 # Tells a background `__complete_cached` what to fill instead of answering.
 FILL_VARIABLE = "SHEPCTL_COMPLETION_FILL"
 FILL_COMMON = "common"
+FILL_REMOTE = "remote"  # the arguments are a RemoteLookup listing
 FILL_TIMEOUT_SECONDS = 20
+# Leaves a refresh its own limit, plus time to start.
+REMOTE_FILL_TIMEOUT_SECONDS = REFRESH_TIMEOUT_SECONDS + 15
 # Written last, so a valid marker means a completed fill. Never a request key,
 # which starts with a digit.
 FILL_MARKER = "filled"
@@ -53,9 +57,14 @@ def limit_background_fill() -> bool:
 
     Loading a plugin can hang before any fill starts.
     """
-    if not os.environ.get(FILL_VARIABLE):
+    fill = os.environ.get(FILL_VARIABLE)
+    if not fill:
         return False
-    signal.alarm(FILL_TIMEOUT_SECONDS)
+    signal.alarm(
+        REMOTE_FILL_TIMEOUT_SECONDS
+        if fill == FILL_REMOTE
+        else FILL_TIMEOUT_SECONDS
+    )
     return True
 
 
@@ -133,6 +142,21 @@ def serve(
         if directory is not None and EnvironmentLookups.count == start_lookups
         else None
     )
+    remote_mng = manager.completionRemoteMng.remoteMng
+    lookup = (
+        RemoteLookup(
+            remote_mng,
+            directory / "remote" if directory is not None else None,
+            lambda listing: _spawn(core, FILL_REMOTE, listing),
+        )
+        if remote_mng is not None
+        else None
+    )
+    manager.completionRemoteMng.lookup = lookup
+    if filling == FILL_REMOTE:
+        if lookup is not None:
+            lookup.refresh(args)
+        return
     if directory is None or dependencies is None:
         if not filling:
             _emit(manager.get_completions(args))

@@ -12,6 +12,7 @@ from completion.completion_mng import AbstractCompletionMng
 from config import ConfigMng
 
 if TYPE_CHECKING:
+    from completion.remote_lookup import RemoteLookup
     from remote import RemoteMng
 
 
@@ -36,6 +37,8 @@ class CompletionRemoteMng(AbstractCompletionMng):
         self.remoteMng = remoteMng
         self.cache_remote_accessed = False
         self.cache_only = False
+        # Set while serving a prompt; without it the remote is asked directly.
+        self.lookup: Optional[RemoteLookup] = None
 
     @override
     def get_completions_impl(self, args: list[str]) -> list[str]:
@@ -143,6 +146,9 @@ class CompletionRemoteMng(AbstractCompletionMng):
         if self.cache_only:
             return []
         try:
+            if self.lookup is not None:
+                ids = self.lookup.get(["snapshots", env_name])
+                return [i for i in ids if i.startswith(prefix)]
             _, manifests = self.remoteMng.list_snapshots(env_name)
         except Exception as exc:
             logging.debug("remote completion: snapshot lookup failed: %s", exc)
@@ -185,8 +191,11 @@ class CompletionRemoteMng(AbstractCompletionMng):
         if self.cache_only:
             return []
         try:
-            _, catalogue = self.remoteMng.list_envs(remote_name=None)
-            names = list(catalogue.environments.keys())
+            if self.lookup is not None:
+                names = self.lookup.get(["envs"])
+            else:
+                _, catalogue = self.remoteMng.list_envs(remote_name=None)
+                names = list(catalogue.environments.keys())
             if prefix:
                 return [n for n in names if n.startswith(prefix)]
             return names

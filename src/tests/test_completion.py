@@ -2390,6 +2390,10 @@ def test_remote_cached_command_uses_live_answer_without_entry(
     mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home / "cache")})
     sm = _remote_sm(shpd_conf)
     _mock_remote_contents(sm, mocker, ["remote-one", "elsewhere"], [])
+    mocker.patch(
+        "completion.remote_lookup.RemoteLookup.get",
+        return_value=["remote-one", "elsewhere"],
+    )
     result = runner.invoke(
         cli, ["__complete_cached", "env", "pull", "remote"], obj=sm
     )
@@ -2401,6 +2405,46 @@ def test_remote_cached_command_uses_live_answer_without_entry(
     key = encode_key(["env", "pull", ""])
     assert directory is not None and key is not None
     assert not (directory / key).exists()
+
+
+def test_background_refresh_supplies_remote_names(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    """The prompt shows what the separate refresh process stored."""
+    from completion.cached_command import FILL_VARIABLE
+    from shepctl import cli
+
+    home, _ = shpd_conf
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home / "cache")})
+    popen = mocker.patch("completion.cached_command.subprocess.Popen")
+    mocker.patch("completion.cached_command.signal.alarm")
+    # Ask in this process, where the remote's contents are mocked.
+    mocker.patch(
+        "completion.remote_lookup._call_in_child",
+        side_effect=lambda function, _seconds: function(),
+    )
+    sm = _remote_sm(shpd_conf)
+    _mock_remote_contents(sm, mocker, ["one", "two"], ["2026:1", "2025:1"])
+    mocker.patch.object(
+        sm.configMng,
+        "get_default_remote",
+        return_value=sm.remoteMng.list_envs(remote_name=None)[0],
+    )
+
+    def run(*args: str, fill: str = "") -> list[str]:
+        mocker.patch.dict(os.environ, {FILL_VARIABLE: fill})
+        result = runner.invoke(cli, ["__complete_cached", "--", *args], obj=sm)
+        assert result.exit_code == 0, repr(result.exception)
+        return result.output.splitlines()
+
+    assert run("envs", fill="remote") == []
+    assert run("snapshots", "one", fill="remote") == []
+    popen.reset_mock()
+    assert run("env", "pull", "") == ["one", "two"]
+    ids = run("env", "pull", "one", "--snapshot-id", "2026")
+    assert ids == ["2026:1"]
+    for call in popen.call_args_list:
+        assert call.kwargs["env"][FILL_VARIABLE] != "remote"
 
 
 @pytest.mark.parametrize("problem", ["relative path", "linked plugin"])

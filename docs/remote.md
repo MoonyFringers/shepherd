@@ -114,7 +114,10 @@ the checkout state and the env's local `config` overrides
 Shell completion suggests remote env names for `env pull`, registered
 remotes for `--remote`, and the snapshot ids of the named env — or, if none
 is typed yet, of the checked-out env — for `--snapshot-id` (env names and
-snapshot ids are read from the default remote). Snapshot ids
+snapshot ids are read from the default remote). The names come from the last
+known listing, which a background process refreshes when it is older than a
+minute, so a new snapshot can appear one TAB late. Only the first lookup
+waits for the remote, for at most 3 seconds. Snapshot ids
 contain `:`; the bash completion script handles that when the
 bash-completion package is loaded.
 
