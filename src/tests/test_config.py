@@ -2323,8 +2323,8 @@ def test_parse_container_ingress_port():
 
     cnt = _parse_container(
         {
-            "tag": "loyas",
-            "image": "loyas:latest",
+            "tag": "sample-app",
+            "image": "sample-app:latest",
             "ingress": True,
             "ingress_port": 8085,
         }
@@ -2611,8 +2611,8 @@ def test_parse_container_network_mode_user_group_add_and_resources():
 
     cnt = _parse_container(
         {
-            "tag": "loyas",
-            "image": "loyas:latest",
+            "tag": "sample-app",
+            "image": "sample-app:latest",
             "network_mode": "host",
             "user": "1000",
             "group_add": ["docker"],
@@ -2651,8 +2651,8 @@ def test_render_container_network_mode_user_group_add():
     from docker.docker_compose_util import render_container
 
     cnt = ContainerCfg(
-        tag="loyas",
-        image="loyas:latest",
+        tag="sample-app",
+        image="sample-app:latest",
         network_mode="host",
         user="1000",
         group_add=["docker"],
@@ -2671,8 +2671,8 @@ def test_render_container_resource_limits():
     from docker.docker_compose_util import render_container
 
     cnt = ContainerCfg(
-        tag="loyas",
-        image="loyas:latest",
+        tag="sample-app",
+        image="sample-app:latest",
         cpus="0.5",
         memory="512m",
         cpuset="0-1",
@@ -2695,8 +2695,8 @@ def test_render_container_rejects_networks_and_network_mode_together():
     from docker.docker_compose_util import render_container
 
     cnt = ContainerCfg(
-        tag="loyas",
-        image="loyas:latest",
+        tag="sample-app",
+        image="sample-app:latest",
         networks=["special-net"],
         network_mode="host",
     )
@@ -2710,7 +2710,7 @@ def test_render_container_no_deploy_block_without_resource_limits():
     from config.config import ContainerCfg
     from docker.docker_compose_util import render_container
 
-    cnt = ContainerCfg(tag="loyas", image="loyas:latest")
+    cnt = ContainerCfg(tag="sample-app", image="sample-app:latest")
 
     rendered = render_container(cnt, labels=None)
 
