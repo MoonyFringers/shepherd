@@ -567,6 +567,15 @@ provider, implement the `CompletionProvider` protocol and pass the bound method:
 PluginCompletionSpec(scope="myscope", provider=my_obj.get_completions)
 ```
 
+Set `cacheable=True` only if the result depends solely on Shepherd's config,
+values files and plugin sources. Shepherd then caches it and calls the
+provider with an empty partial word, filtering by prefix itself, so the
+provider must return every candidate for that position. When there is
+nothing to suggest, for example without an active environment, return `[]`
+rather than raise or exit. The default
+is `False`: the provider runs on every TAB. See
+[ADR-0011](decisions/0011-shell-completion-cache.md).
+
 Completion results are merged with the built-in completion managers for the
 same scope. This allows plugins to:
 

@@ -137,12 +137,16 @@ class PluginCompletionSpec:
     If you have a class implementing :class:`CompletionProvider`, pass its
     bound method: ``provider=my_obj.get_completions``.
 
+    Set ``cacheable`` to true only when the result depends only on
+    Shepherd's config, values files and plugin sources.
+
     The runtime validates the shape before adding the provider to the
     registry.
     """
 
     scope: str
     provider: Callable[[list[str]], list[str]]
+    cacheable: bool = False
 
 
 @dataclass(frozen=True)

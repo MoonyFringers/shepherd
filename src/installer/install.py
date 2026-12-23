@@ -154,6 +154,7 @@ def install_binary() -> None:
 
     Util.console.print("[bold blue]Setting permissions...[/bold blue]")
     os.chmod(f"{install_shepctl_dir}/shepctl", 0o755)
+    os.utime(f"{install_shepctl_dir}/shepctl", None)
 
     symlink_dir = Path(
         os.environ.get("SYMLINK_DIR", str(defaults.symlink_dir))
@@ -308,6 +309,7 @@ def install_source() -> None:
 
     copy_python_sources(py_src_dir, install_shepctl_dir)
     shutil.copy2(py_src_dir / "version", install_shepctl_dir)
+    os.utime(install_shepctl_dir / "version", None)
     set_py_permissions(install_shepctl_dir)
     venv_path = create_virtualenv(install_shepctl_dir)
     install_requirements_in_venv(py_src_dir, venv_path)

@@ -60,6 +60,7 @@ class TestInstallScript:
         source = tmp_path / "src"
         source.mkdir()
         (source / "version").write_text("1.2.3\n", encoding="utf-8")
+        os.utime(source / "version", (1, 1))
         destination = tmp_path / "installed"
         monkeypatch.setenv("INSTALL_SHEPCTL_DIR", str(destination))
         monkeypatch.setattr(install, "py_src_dir", source)
@@ -71,6 +72,7 @@ class TestInstallScript:
         ):
             install.install_source()
 
+        assert (destination / "version").stat().st_mtime > 1
         assert (destination / "version").read_text(
             encoding="utf-8"
         ) == "1.2.3\n"
@@ -697,9 +699,11 @@ class TestInstallScript:
         with patch.dict(os.environ, {"VER": "1.0.0"}):
             with (
                 patch("os.chmod") as mock_chmod,
+                patch("os.utime") as mock_utime,
                 patch("os.symlink") as mock_symlink,
             ):
                 install.install_binary()
+                mock_utime.assert_called_once()
 
                 expected_url = (
                     "https://github.com/MoonyFringers/shepherd/"

@@ -298,3 +298,6 @@ Requires an active environment.
   `env up`, `env halt`, `env reload`, and `env status`.
 - Service-oriented commands (`svc build`, `svc logs`, `svc shell`,
   `svc up`, `svc halt`, `svc reload`) all target the active environment.
+- Bash completion caches its answers under `~/.cache/shepctl/completion`
+  (or `$XDG_CACHE_HOME`) and refreshes them when the config, plugins or
+  Shepherd itself change. Set `SHEPCTL_COMPLETION_CACHE=0` to disable this.

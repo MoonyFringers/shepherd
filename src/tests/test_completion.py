@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1913,11 +1915,12 @@ def test_completion_snapshot_id_defaults_to_checked_out_env(
     assert sm.completionMng.get_completions(args) == []
 
 
+@pytest.mark.parametrize("command", ["__complete", "__complete_cached"])
 @pytest.mark.parametrize(
     "args", [["env"], ["env", "up", ""], ["svc", "up", ""]]
 )
 def test_local_completion_does_not_import_remote_or_tls_dependencies(
-    tmp_path: Path, args: list[str]
+    tmp_path: Path, args: list[str], command: str
 ) -> None:
     import json
     import subprocess
@@ -1936,7 +1939,7 @@ def test_local_completion_does_not_import_remote_or_tls_dependencies(
     src = Path(__file__).resolve().parents[1]
     script = """
 import json, runpy, sys
-sys.argv = [sys.argv[1], '__complete', *json.loads(sys.argv[2])]
+sys.argv = [sys.argv[1], sys.argv[3], *json.loads(sys.argv[2])]
 try:
     runpy.run_path(sys.argv[0], run_name='__main__')
 except SystemExit as exc:
@@ -1948,7 +1951,12 @@ for name in ('paramiko', 'requests', 'urllib3', 'cryptography',
         raise AssertionError(name + ' was imported')
 """
     env = os.environ.copy()
-    env.update(SHPD_CONF=str(values), HOME=str(tmp_path), PYTHONPATH=str(src))
+    env.update(
+        SHPD_CONF=str(values),
+        HOME=str(tmp_path),
+        XDG_CACHE_HOME=str(tmp_path / "cache"),
+        PYTHONPATH=str(src),
+    )
     result = subprocess.run(
         [
             sys.executable,
@@ -1956,6 +1964,7 @@ for name in ('paramiko', 'requests', 'urllib3', 'cryptography',
             script,
             str(src / "shepctl.py"),
             json.dumps(args),
+            command,
         ],
         env=env,
         capture_output=True,
@@ -1963,3 +1972,527 @@ for name in ('paramiko', 'requests', 'urllib3', 'cryptography',
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_cached_command_writes_normalized_entry(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from completion.completion_cache import cache_directory, encode_key, parse
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home / "cache")})
+    mocker.patch("completion.cached_command.subprocess.Popen")
+    live = runner.invoke(cli, ["__complete", "svc", "get", "--output", ""])
+    result = runner.invoke(
+        cli, ["__complete_cached", "svc", "get", "--output", "j"]
+    )
+    assert result.exit_code == 0, repr(result.exception)
+    assert result.output == live.output
+    directory = cache_directory(str(conf))
+    key = encode_key(["svc", "get", "--output", ""])
+    assert directory is not None and key is not None
+    entry = directory / key
+    _, candidates = parse(entry.read_text(encoding="utf-8"))
+    assert candidates == live.output.splitlines()
+    assert entry.stat().st_mode & 0o777 == 0o600
+    for path in (directory, directory.parent, directory.parent.parent):
+        assert path.stat().st_mode & 0o777 == 0o700
+
+
+def test_completion_result_tracks_plugin_opt_in(
+    shpd_conf: tuple[Path, Path], mocker: MockerFixture
+) -> None:
+    from plugin import PluginCompletionSpec
+    from plugin.runtime import PluginRegistry
+
+    sm = ShepherdMng(load_runtime_plugins=False)
+    registry = PluginRegistry()
+    sm.completionMng.plugin_registry = registry
+    provider = mocker.Mock(return_value=["plugin-value"])
+    registry.completion_providers["env"] = [
+        PluginCompletionSpec("env", provider)
+    ]
+    unsafe = sm.completionMng.get_completion_result(
+        ["env", "up", ""], cache_only=True
+    )
+    assert not unsafe.cacheable
+    provider.assert_not_called()
+    registry.completion_providers["env"] = [
+        PluginCompletionSpec("env", provider, cacheable=True)
+    ]
+    safe = sm.completionMng.get_completion_result(
+        ["env", "up", ""], cache_only=True
+    )
+    assert safe.cacheable
+    assert "plugin-value" in safe.candidates
+
+
+def test_completion_result_skips_remote_in_cache_mode(
+    shpd_conf: tuple[Path, Path], mocker: MockerFixture
+) -> None:
+    sm = _remote_sm(shpd_conf)
+    list_envs = mocker.patch.object(sm.remoteMng, "list_envs")
+    list_snapshots = mocker.patch.object(sm.remoteMng, "list_snapshots")
+    for words in (["env", "pull", ""], ["env", "pull", "--snapshot-id", ""]):
+        result = sm.completionMng.get_completion_result(words, cache_only=True)
+        assert not result.cacheable, words
+    list_envs.assert_not_called()
+    list_snapshots.assert_not_called()
+
+
+def test_cached_command_respects_disable_and_unwritable_location(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from shepctl import cli
+
+    home, _ = shpd_conf
+    args = ["svc", "get", "--output", "j"]
+    live = runner.invoke(cli, ["__complete", *args])
+    blocked = home / "blocked"
+    blocked.write_text("x", encoding="utf-8")
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(blocked)})
+    assert (
+        runner.invoke(cli, ["__complete_cached", *args]).output == live.output
+    )
+    mocker.patch.dict(os.environ, {"SHEPCTL_COMPLETION_CACHE": "0"})
+    assert (
+        runner.invoke(cli, ["__complete_cached", *args]).output == live.output
+    )
+
+
+def test_non_opted_provider_receives_original_partial(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from plugin import PluginCompletionSpec
+    from plugin.runtime import PluginRegistry
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home / "cache")})
+    sm = ShepherdMng(load_runtime_plugins=False)
+    registry = PluginRegistry()
+    provider = mocker.Mock(return_value=["beta"])
+    registry.completion_providers["env"] = [
+        PluginCompletionSpec("env", provider)
+    ]
+    sm.completionMng.plugin_registry = registry
+    result = runner.invoke(
+        cli, ["__complete_cached", "env", "up", "be"], obj=sm
+    )
+    assert result.exit_code == 0, repr(result.exception)
+    assert "beta" in result.output
+    provider.assert_called_once_with(["env", "up", "be"])
+    from completion.completion_cache import cache_directory, encode_key
+
+    directory = cache_directory(str(conf))
+    key = encode_key(["env", "up", ""])
+    assert directory is not None and key is not None
+    assert not (directory / key).exists()
+
+
+def test_environment_variable_results_are_never_cached(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from shepctl import cli
+
+    home, _ = shpd_conf
+    cache = home / "cache"
+    mocker.patch.dict(
+        os.environ,
+        {"XDG_CACHE_HOME": str(cache), "CACHE_TEST_SECRET": "private-value"},
+    )
+    config = home / ".shpd.yaml"
+    data = yaml.safe_load(read_fixture("completion", "shpd.yaml"))
+    data["env_templates"][0]["tag"] = "${CACHE_TEST_SECRET}"
+    config.write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = runner.invoke(cli, ["__complete_cached", "env", "add", ""])
+    assert result.exit_code == 0, repr(result.exception)
+    assert "private-value" in result.output
+    assert not any(
+        "private-value" in path.read_text(encoding="utf-8")
+        for path in cache.rglob("*")
+        if path.is_file()
+    )
+    assert not list(cache.rglob("3.env.add."))
+
+
+def test_unused_environment_variables_do_not_prevent_caching(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from shepctl import cli
+
+    home, _ = shpd_conf
+    cache = home / "cache"
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache)})
+    mocker.patch("completion.cached_command.subprocess.Popen")
+    data = yaml.safe_load(read_fixture("completion", "shpd.yaml"))
+    data["service_templates"][0]["properties"] = {"x": "${NOT_SET_ANYWHERE}"}
+    (home / ".shpd.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = runner.invoke(cli, ["__complete_cached", "env", "add", ""])
+    assert result.exit_code == 0, repr(result.exception)
+    assert list(cache.rglob("3.env.add."))
+
+
+def test_environment_dependent_values_file_disables_caching(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    cache = home / "cache"
+    mocker.patch.dict(
+        os.environ, {"XDG_CACHE_HOME": str(cache), "FROM_ENV": "x"}
+    )
+    with open(conf, "a", encoding="utf-8") as values:
+        values.write("\nextra=${FROM_ENV}\n")
+    result = runner.invoke(cli, ["__complete_cached", "env", ""])
+    assert result.exit_code == 0, repr(result.exception)
+    assert "up" in result.output
+    assert not any(path.is_file() for path in cache.rglob("*"))
+
+
+def test_storing_config_refreshes_an_existing_cache(
+    shpd_conf: tuple[Path, Path], mocker: MockerFixture
+) -> None:
+    from completion.cached_command import FILL_VARIABLE, spawn_fill
+    from completion.completion_cache import cache_directory
+    from config import ConfigMng
+    from shepctl import _refresh_completions
+
+    home, conf = shpd_conf
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home / "cache")})
+    popen = mocker.patch("completion.cached_command.subprocess.Popen")
+    sm = ShepherdMng(load_runtime_plugins=False)
+    directory = cache_directory(str(conf))
+    assert directory is not None
+
+    before = ConfigMng.store_count
+    # Any manager counts: plugin commands may hold a different one.
+    ConfigMng.store(sm.configMng)
+    _refresh_completions(before)
+    popen.assert_not_called()  # completion was never used
+
+    directory.mkdir(parents=True)
+    _refresh_completions(ConfigMng.store_count)
+    popen.assert_not_called()  # nothing was stored
+
+    _refresh_completions(before)
+    popen.assert_called_once()
+    assert popen.call_args.kwargs["env"][FILL_VARIABLE] == "common"
+    assert popen.call_args.kwargs["start_new_session"] is True
+
+    mocker.patch("completion.cached_command.os.geteuid", return_value=0)
+    mocker.patch.dict(os.environ, {"SUDO_USER": "someone"})
+    spawn_fill(home)
+    popen.assert_called_once()
+
+
+def test_resolved_tags_never_reach_cache_files(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from completion.cached_command import FILL_VARIABLE
+    from shepctl import cli
+
+    home, _ = shpd_conf
+    cache = home / "cache"
+    mocker.patch.dict(
+        os.environ,
+        {
+            "XDG_CACHE_HOME": str(cache),
+            "TAG_SECRET": "private-value",
+            FILL_VARIABLE: "common",
+        },
+    )
+    alarm = mocker.patch("completion.cached_command.signal.alarm")
+    data = yaml.safe_load(read_fixture("completion", "shpd.yaml"))
+    data["envs"][0]["tag"] = "${TAG_SECRET}"
+    (home / ".shpd.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    time.sleep(0.1)  # entries must be newer than the files just written
+    result = runner.invoke(cli, ["__complete_cached", ""])
+    assert result.exit_code == 0, repr(result.exception)
+    assert result.output == ""
+    alarm.assert_called_once()  # the process cannot outlive its limit
+    files = [path for path in cache.rglob("*") if path.is_file()]
+    for path in files:
+        assert "private-value" not in path.read_text(encoding="utf-8")
+
+
+def test_exiting_provider_does_not_stop_a_fill(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from completion.cached_command import FILL_VARIABLE
+    from completion.completion import CompletionMng
+    from completion.completion_cache import cache_directory
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(
+        os.environ,
+        {"XDG_CACHE_HOME": str(home / "cache"), FILL_VARIABLE: "common"},
+    )
+    mocker.patch("completion.cached_command.signal.alarm")
+    answer = CompletionMng.get_completion_result
+
+    def exit_for_env(
+        self: CompletionMng, args: list[str], *, cache_only: bool = False
+    ) -> Any:
+        if args[0] == "env":
+            sys.exit(1)
+        return answer(self, args, cache_only=cache_only)
+
+    mocker.patch.object(CompletionMng, "get_completion_result", exit_for_env)
+    directory = cache_directory(str(conf))
+    assert directory is not None
+    runner.invoke(cli, ["__complete_cached", ""])  # creates the workspace
+    time.sleep(0.1)  # entries must be newer than the files just written
+    assert runner.invoke(cli, ["__complete_cached", ""]).exit_code == 0
+    assert (directory / "filled").exists()
+    assert (directory / "2.svc.").exists()
+    assert not (directory / "2.env.").exists()
+
+
+def test_only_one_fill_runs_at_a_time(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    import fcntl
+
+    from completion.cached_command import FILL_VARIABLE
+    from completion.completion_cache import cache_directory
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(
+        os.environ,
+        {"XDG_CACHE_HOME": str(home / "cache"), FILL_VARIABLE: "common"},
+    )
+    mocker.patch("completion.cached_command.signal.alarm")
+    directory = cache_directory(str(conf))
+    assert directory is not None
+    directory.mkdir(parents=True)
+    with open(directory / ".lock", "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        runner.invoke(cli, ["__complete_cached", ""])
+        assert not (directory / "filled").exists()
+    time.sleep(0.1)  # entries must be newer than the files just written
+    runner.invoke(cli, ["__complete_cached", ""])
+    assert (directory / "filled").exists()
+
+
+def test_prefill_core_entries_match_live_completions(
+    shpd_conf: tuple[Path, Path], tmp_path: Path, mocker: MockerFixture
+) -> None:
+    import subprocess
+    import sys
+
+    from completion.completion_cache import (
+        cache_directory,
+        encode_key,
+        read_entry,
+    )
+
+    home, conf = shpd_conf
+    cache = tmp_path / "isolated-cache"
+    mocker.patch.dict(
+        os.environ, {"XDG_CACHE_HOME": str(cache), "HOME": str(home)}
+    )
+    sm = ShepherdMng(load_runtime_plugins=False)
+    directory = cache_directory(str(conf))
+    assert directory is not None
+    last_key = "filled"
+    time.sleep(0.2)
+    source = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(source / "shepctl.py"),
+            "__complete_cached",
+            "env",
+            "up",
+            "",
+        ],
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    deadline = time.monotonic() + 4
+    while not (directory / last_key).exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert (directory / last_key).exists()
+    for scope, verbs in sm.completionMng.CORE_SCOPE_VERBS.items():
+        for verb in verbs:
+            for partial in ("", "-"):
+                args = [scope, verb, partial]
+                key = encode_key(args)
+                assert key is not None
+                expected = sm.completionMng.get_completion_result(
+                    args, cache_only=True
+                )
+                cached = read_entry(directory / key)
+                if expected.cacheable:
+                    assert cached == expected.candidates, args
+                else:
+                    assert cached is None, args
+
+
+def test_opted_plugin_result_is_written(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from completion.completion_cache import cache_directory, encode_key, parse
+    from plugin import PluginCompletionSpec
+    from plugin.runtime import PluginRegistry
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home / "cache")})
+    mocker.patch("completion.cached_command.subprocess.Popen")
+    sm = ShepherdMng(load_runtime_plugins=False)
+    registry = PluginRegistry()
+    provider = mocker.Mock(return_value=["opted-value"])
+    registry.completion_providers["env"] = [
+        PluginCompletionSpec("env", provider, cacheable=True)
+    ]
+    sm.completionMng.plugin_registry = registry
+    result = runner.invoke(
+        cli, ["__complete_cached", "env", "up", "opt"], obj=sm
+    )
+    assert result.exit_code == 0, repr(result.exception)
+    assert "opted-value" in result.output
+    provider.assert_called_once_with(["env", "up", ""])
+    directory = cache_directory(str(conf))
+    key = encode_key(["env", "up", ""])
+    assert directory is not None and key is not None
+    _, candidates = parse((directory / key).read_text(encoding="utf-8"))
+    assert "opted-value" in candidates
+
+
+def test_runtime_retains_completion_cache_flag(
+    shpd_conf: tuple[Path, Path],
+) -> None:
+    from plugin import PluginCompletionSpec, PluginRuntimeMng
+
+    sm = ShepherdMng(load_runtime_plugins=False)
+    runtime = PluginRuntimeMng(sm.configMng)
+    spec = PluginCompletionSpec("env", lambda _: ["answer"], cacheable=True)
+    runtime._register_completion_providers("example", [spec])
+    assert runtime.registry.completion_providers["env"][0].cacheable is True
+
+
+def test_remote_cached_command_uses_live_answer_without_entry(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from completion.completion_cache import cache_directory, encode_key
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home / "cache")})
+    sm = _remote_sm(shpd_conf)
+    _mock_remote_contents(sm, mocker, ["remote-one", "elsewhere"], [])
+    result = runner.invoke(
+        cli, ["__complete_cached", "env", "pull", "remote"], obj=sm
+    )
+    assert result.exit_code == 0, repr(result.exception)
+    live = runner.invoke(cli, ["__complete", "env", "pull", "remote"], obj=sm)
+    assert result.output == live.output
+    assert "remote-one" in result.output
+    directory = cache_directory(str(conf))
+    key = encode_key(["env", "pull", ""])
+    assert directory is not None and key is not None
+    assert not (directory / key).exists()
+
+
+@pytest.mark.parametrize("problem", ["relative path", "linked plugin"])
+def test_untrackable_workspace_is_answered_live(
+    shpd_conf: tuple[Path, Path],
+    runner: CliRunner,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+) -> None:
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home / "cache")})
+    mocker.patch("completion.cached_command.subprocess.Popen")
+    monkeypatch.chdir(home)
+    if problem == "relative path":
+        conf.write_text(conf.read_text().replace(str(home), "."))
+    else:
+        (home / "source").mkdir()
+        (home / "plugins").mkdir()
+        (home / "plugins" / "linked").symlink_to(home / "source")
+    result = runner.invoke(cli, ["__complete_cached", "--", "svc", ""])
+    assert result.exit_code == 0, repr(result.exception)
+    assert "logs" in result.output.splitlines()
+    assert not list((home / "cache").rglob("2.svc.*"))
+
+
+def test_fill_skips_names_too_long_for_a_file(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from completion.cached_command import FILL_VARIABLE
+    from completion.completion_cache import cache_directory
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(
+        os.environ,
+        {"XDG_CACHE_HOME": str(home / "cache"), FILL_VARIABLE: "common"},
+    )
+    mocker.patch("completion.cached_command.signal.alarm")
+    mocker.patch(
+        "completion.cached_command.common_requests",
+        return_value=[["x" * 300, ""], ["svc", ""]],
+    )
+    directory = cache_directory(str(conf))
+    assert directory is not None
+    runner.invoke(cli, ["__complete_cached", ""])  # creates the workspace
+    time.sleep(0.1)  # entries must be newer than the files just written
+    runner.invoke(cli, ["__complete_cached", ""])
+    assert (directory / "2.svc.").exists()
+    assert (directory / "filled").exists()
+
+
+def test_fill_does_not_follow_a_linked_lock(
+    shpd_conf: tuple[Path, Path], runner: CliRunner, mocker: MockerFixture
+) -> None:
+    from completion.cached_command import FILL_VARIABLE
+    from completion.completion_cache import cache_directory
+    from shepctl import cli
+
+    home, conf = shpd_conf
+    mocker.patch.dict(
+        os.environ,
+        {"XDG_CACHE_HOME": str(home / "cache"), FILL_VARIABLE: "common"},
+    )
+    mocker.patch("completion.cached_command.signal.alarm")
+    directory = cache_directory(str(conf))
+    assert directory is not None
+    directory.mkdir(parents=True)
+    (directory / ".lock").symlink_to(home / "victim")
+    result = runner.invoke(cli, ["__complete_cached", ""])
+    assert result.exit_code == 0, repr(result.exception)
+    assert not (home / "victim").exists()
+    assert not (directory / "filled").exists()
+
+
+def test_one_file_build_starts_fills_with_itself(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    from completion.cached_command import spawn_fill
+
+    mocker.patch(
+        "completion.cached_command.cache_directory", lambda _: tmp_path
+    )
+    mocker.patch.object(sys, "frozen", True, create=True)
+    popen = mocker.patch(
+        "completion.cached_command.subprocess.Popen",
+        side_effect=OSError("cannot start"),  # must not reach the user
+    )
+    spawn_fill(tmp_path)
+    command = popen.call_args.args[0]
+    assert command == [sys.executable, "__complete_cached", "--", ""]
+    env = popen.call_args.kwargs["env"]
+    assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"

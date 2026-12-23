@@ -63,6 +63,10 @@ command closures built from `get_commands()`. It exposes `.config`
 `.environment`/`.service`/`.remote` (lifecycle operations, `None` only
 during tab-completion resolution).
 
+Set `cacheable=True` on a `PluginCompletionSpec` when its suggestions depend
+only on config, values files and plugin sources. Return `[]` when there is
+nothing to suggest; never exit. See `docs/plugins.md`.
+
 Commands that need `self.context` must be built as closures — a
 free-standing `click.Command` (like hello-plugin's simple `greet`) has
 no access to it. Pattern:

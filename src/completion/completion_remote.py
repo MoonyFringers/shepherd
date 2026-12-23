@@ -34,6 +34,8 @@ class CompletionRemoteMng(AbstractCompletionMng):
         self.cli_flags = cli_flags
         self.configMng = configMng
         self.remoteMng = remoteMng
+        self.cache_remote_accessed = False
+        self.cache_only = False
 
     @override
     def get_completions_impl(self, args: list[str]) -> list[str]:
@@ -137,6 +139,9 @@ class CompletionRemoteMng(AbstractCompletionMng):
         """
         if self.remoteMng is None:
             return []
+        self.cache_remote_accessed = True
+        if self.cache_only:
+            return []
         try:
             _, manifests = self.remoteMng.list_snapshots(env_name)
         except Exception as exc:
@@ -175,6 +180,9 @@ class CompletionRemoteMng(AbstractCompletionMng):
         unavailable, etc.) so that completion never blocks the shell.
         """
         if self.remoteMng is None:
+            return []
+        self.cache_remote_accessed = True
+        if self.cache_only:
             return []
         try:
             _, catalogue = self.remoteMng.list_envs(remote_name=None)
