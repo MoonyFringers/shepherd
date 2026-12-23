@@ -776,3 +776,93 @@ def test_cli_install_records_bundle_manifest(
     recorded = install_dir / "bundle.yaml"
     assert recorded.read_text() == "name: acme\n"
     assert recorded.stat().st_mode & 0o777 == 0o644
+
+
+def test_compile_installed_sources_refreshes_readable_bytecode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import sys
+
+    module = tmp_path / "sample.py"
+    module.write_text("value = 1\n", encoding="utf-8")
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(sys.executable)
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    old_umask = os.umask(0o077)
+    try:
+        install.compile_installed_sources(tmp_path, tmp_path / ".venv")
+        cache = Path(importlib.util.cache_from_source(str(module)))
+        assert cache.exists()
+        assert cache.stat().st_mode & 0o777 == 0o644
+        assert cache.parent.stat().st_mode & 0o777 == 0o755
+        first = cache.read_bytes()
+        module.write_text("value = 2\n", encoding="utf-8")
+        install.compile_installed_sources(tmp_path, tmp_path / ".venv")
+        assert cache.read_bytes() != first
+    finally:
+        os.umask(old_umask)
+
+
+def test_source_install_compiles_after_requirements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "version").write_text("1\n", encoding="utf-8")
+    monkeypatch.setattr(install, "py_src_dir", source)
+    monkeypatch.setenv("INSTALL_SHEPCTL_DIR", str(tmp_path / "install"))
+    calls: list[str] = []
+    venv = tmp_path / "install" / ".venv"
+    monkeypatch.setattr(install, "create_virtualenv", lambda _: venv)
+    monkeypatch.setattr(
+        install, "install_requirements_in_venv", lambda *_: calls.append("deps")
+    )
+    monkeypatch.setattr(
+        install, "compile_installed_sources", lambda *_: calls.append("compile")
+    )
+    monkeypatch.setattr(install, "create_wrapper_script", lambda *_: None)
+    install.install_source()
+    assert calls == ["deps", "compile"]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_compile_failure_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    if not missing:
+        python = venv / "python"
+        python.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        python.chmod(0o755)
+    messages: list[str] = []
+    monkeypatch.setattr(
+        install.Util.console,
+        "print",
+        lambda message, **_: messages.append(message),
+    )
+    install.compile_installed_sources(tmp_path, venv.parent)
+    assert any("Warning: bytecode compilation failed" in m for m in messages)
+    assert not any("import compileall" in m for m in messages)
+
+
+def test_compile_ignores_venv_and_current_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    destination = tmp_path / "installed"
+    venv = destination / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").symlink_to(sys.executable)
+    (venv / "ignored.py").write_text("pass\n", encoding="utf-8")
+    (destination / "core.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / "compileall.py").write_text(
+        "raise RuntimeError('untrusted module loaded')\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    install.compile_installed_sources(destination, venv)
+    assert (destination / "__pycache__").is_dir()
+    assert not (venv / "__pycache__").exists()
