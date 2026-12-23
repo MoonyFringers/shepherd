@@ -13,7 +13,6 @@ import os
 import shutil
 import sys
 import tarfile
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn, Optional
@@ -72,6 +71,8 @@ def find_installed_manifest(app_dir: Path) -> Optional[Path]:
 
 
 def _fetch_text(url: str) -> str:
+    import urllib.request
+
     try:
         with urllib.request.urlopen(url, timeout=FETCH_TIMEOUT_SECONDS) as r:
             return r.read().decode("utf-8")
@@ -80,6 +81,8 @@ def _fetch_text(url: str) -> str:
 
 
 def _download(url: str, dest: Path) -> None:
+    import urllib.request
+
     try:
         with (
             urllib.request.urlopen(url, timeout=FETCH_TIMEOUT_SECONDS) as r,

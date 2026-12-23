@@ -12,10 +12,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-import yaml
-
 from config import ConfigMng, EnvironmentCfg, ServiceCfg
 from util import Util
+from util.yaml_loader import safe_load
 
 from .render import build_svc_details_tree, render_svc_summary
 
@@ -370,7 +369,7 @@ class ServiceMng:
             if target:
                 rendered = service.render_target(resolved)
                 if output == "json":
-                    return json.dumps(yaml.safe_load(rendered), indent=2)
+                    return json.dumps(safe_load(rendered), indent=2)
                 return rendered
             if output == "json":
                 return service.svcCfg.get_json(resolved)

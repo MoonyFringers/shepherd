@@ -405,13 +405,6 @@ class Util:
     def ensure_config_file(constants: Constants):
         config_file_path = constants.SHPD_CONFIG_FILE
         if os.path.exists(config_file_path):
-            try:
-                with open(config_file_path, "r", encoding="utf-8") as f:
-                    yaml.safe_load(f)
-            except (yaml.YAMLError, OSError) as e:
-                Util.print_error_and_die(
-                    f"Invalid config file: {config_file_path}\nError: {e}"
-                )
             return
 
         default_config = constants.DEFAULT_CONFIG

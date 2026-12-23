@@ -6,6 +6,8 @@
 # Commercial: see LICENSE-COMMERCIAL or contact licensing@moonyfringers.net.
 
 
+from __future__ import annotations
+
 import builtins
 import functools
 import logging
@@ -13,22 +15,16 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
 import click
 import yaml
-from packaging.version import Version
 
-from bundle.update import (
-    TMPDIR_PREFIX,
-    UpdateError,
-    UpdateMng,
-    find_installed_manifest,
-)
 from completion import CompletionMng
 from config import ConfigMng, EnvironmentCfg
-from config.config import RemoteCfg
+from config.config import EnvironmentLookups, RemoteCfg
 from environment import EnvironmentMng
 from factory import ShpdEnvironmentFactory, ShpdServiceFactory
 from plugin import PluginMng, PluginRuntimeMng
@@ -40,9 +36,26 @@ from remote.remote_progress import (
     run_push_with_progress,
 )
 from service import ServiceMng
-from tls import CaNotInitializedError, CertificateAuthorityMng
 from util import Util, setup_logging
 from util.constants import DEFAULT_COMPOSE_COMMAND_LOG_LIMIT
+
+_CORE_DIR = Path(__file__).resolve().parent
+
+
+def _load_startup_config(config_mng: ConfigMng) -> None:
+    """Create the default if needed and report invalid config files."""
+    Util.ensure_config_file(config_mng.constants)
+    try:
+        config_mng.load()
+    except (yaml.YAMLError, OSError) as exc:
+        Util.print_error_and_die(
+            f"Invalid config file: {config_mng.constants.SHPD_CONFIG_FILE}\n"
+            f"Error: {exc}"
+        )
+
+
+if TYPE_CHECKING:
+    from tls import CertificateAuthorityMng
 
 
 class ShepherdMng:
@@ -80,8 +93,7 @@ class ShepherdMng:
         )
         self.cli_flags = cli_flags
         Util.ensure_shpd_dirs(self.configMng.constants)
-        Util.ensure_config_file(self.configMng.constants)
-        self.configMng.load()
+        _load_startup_config(self.configMng)
         self.configMng.ensure_dirs()
         self.pluginMng = PluginMng(self.cli_flags, self.configMng)
         self.svcFactory = ShpdServiceFactory(self.configMng)
@@ -100,7 +112,7 @@ class ShepherdMng:
             ).render_target(resolved=True),
         )
         self.remoteMng = RemoteMng(self.configMng)
-        self.tlsMng = CertificateAuthorityMng(self.configMng)
+        self._tls_mng: Optional[CertificateAuthorityMng] = None
         self.pluginRuntimeMng = plugin_runtime_mng
         if self.pluginRuntimeMng is None and load_runtime_plugins:
             self.pluginRuntimeMng = PluginRuntimeMng(
@@ -128,6 +140,14 @@ class ShepherdMng:
             self.remoteMng,
         )
 
+    @property
+    def tlsMng(self) -> CertificateAuthorityMng:
+        if self._tls_mng is None:
+            from tls import CertificateAuthorityMng
+
+            self._tls_mng = CertificateAuthorityMng(self.configMng)
+        return self._tls_mng
+
 
 def _load_plugin_runtime_for_click(ctx: click.Context) -> PluginRuntimeMng:
     """
@@ -147,8 +167,7 @@ def _load_plugin_runtime_for_click(ctx: click.Context) -> PluginRuntimeMng:
     Util.ensure_config_values_file(shpd_conf)
     configMng = ConfigMng(shpd_conf)
     Util.ensure_shpd_dirs(configMng.constants)
-    Util.ensure_config_file(configMng.constants)
-    configMng.load()
+    _load_startup_config(configMng)
     configMng.ensure_dirs()
     runtime_mng = PluginRuntimeMng(configMng)
     root_ctx.meta["plugin_runtime_mng"] = runtime_mng
@@ -273,6 +292,18 @@ def cli(
     """Shepherd CLI:
     A tool to manage your environments, services, and databases.
     """
+    # Taken before any config is read, so that a later change is seen as newer.
+    ctx.meta["completion_cache_start"] = (
+        time.time_ns(),
+        EnvironmentLookups.count,
+    )
+
+    filling = False
+    if ctx.invoked_subcommand == "__complete_cached":
+        from completion.cached_command import limit_background_fill
+
+        filling = limit_background_fill()
+
     cli_flags = {
         "verbose": verbose,
         "quiet": quiet,
@@ -315,6 +346,20 @@ def cli(
         if runtime_mng is not None:
             ctx.meta["plugin_runtime_mng"] = runtime_mng
 
+    # A provider that stores config must not make fills start each other.
+    if not filling:
+        ctx.call_on_close(
+            functools.partial(_refresh_completions, ConfigMng.store_count)
+        )
+
+
+def _refresh_completions(store_count: int) -> None:
+    """Refresh cached completions if config was stored since `store_count`."""
+    if ConfigMng.store_count != store_count:
+        from completion.cached_command import spawn_fill
+
+        spawn_fill(_CORE_DIR)
+
 
 @cli.command(name="test", hidden=True)
 def empty():
@@ -353,6 +398,27 @@ def complete(shepherd: ShepherdMng, args: Any):
     completions = shepherd.completionMng.get_completions(builtins.list(args))
     for c in completions:
         click.echo(c)
+
+
+@cli.command(
+    name="__complete_cached",
+    hidden=True,
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
+def complete_cached(ctx: click.Context, args: Any) -> None:
+    """Return completion candidates and update safe local cache entries."""
+    from completion.cached_command import serve
+
+    start_ns, start_lookups = ctx.meta["completion_cache_start"]
+    serve(
+        ctx.obj.completionMng,
+        builtins.list(args),
+        _CORE_DIR,
+        start_ns=start_ns,
+        start_lookups=start_lookups,
+    )
 
 
 # =====================================================
@@ -1236,6 +1302,8 @@ def self_scope():
 @click.pass_obj
 def self_info(shepherd: ShepherdMng):
     """Show this Shepherd installation's version and bundle details."""
+    from bundle.update import UpdateError, UpdateMng, find_installed_manifest
+
     manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
     if manifest_path is None:
         Util.print(
@@ -1293,6 +1361,15 @@ def update(
     with_deps: bool,
 ):
     """Update this bundle installation (core + bundled plugins)."""
+    from packaging.version import Version
+
+    from bundle.update import (
+        TMPDIR_PREFIX,
+        UpdateError,
+        UpdateMng,
+        find_installed_manifest,
+    )
+
     manifest_path = find_installed_manifest(Path(__file__).resolve().parent)
     if manifest_path is None:
         Util.print_error_and_die(
@@ -1676,6 +1753,8 @@ def tls():
 @click.pass_obj
 def fingerprint_tls(shepherd: ShepherdMng) -> None:
     """Show the local CA's SHA-256 fingerprint."""
+    from tls import CaNotInitializedError
+
     try:
         fingerprint = shepherd.tlsMng.fingerprint()
     except CaNotInitializedError as exc:

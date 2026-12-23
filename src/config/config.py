@@ -14,11 +14,11 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Dict, Iterable, Match, Optional, cast
 
 import yaml
-from glom import glom  # type: ignore[import]
 
 from ingress.provider import allocate_ports
 from util import Constants, Util
 from util.constants import read_app_version
+from util.yaml_loader import safe_load
 
 # Regular expression for variables in .shpd.conf or environment variables
 # es: ${VAR_NAME}
@@ -132,6 +132,23 @@ def cfg_asdict(
         }
     else:
         return obj
+
+
+class EnvironmentLookups:
+    """Count `${VAR}` lookups that fell through to the process environment.
+
+    Completion caching compares the count before and after computing an answer:
+    a lookup means the answer may change without any file changing. Misses
+    count too, since exporting the variable later would change the result.
+    HOME does not count: each HOME has its own completion cache.
+    """
+
+    count = 0
+
+    @classmethod
+    def record(cls, name: str) -> None:
+        if name != "HOME":
+            cls.count += 1
 
 
 @dataclass
@@ -307,8 +324,9 @@ class Resolvable:
             key = match.group(1)
             if key in user_values:
                 return str(user_values[key])
-            if key in mapping:
+            if mapping is not os.environ and key in mapping:
                 return str(mapping[key])
+            EnvironmentLookups.record(key)
             return os.environ.get(key, match.group(0))
 
         def ref_repl(match: Match[str]) -> str:
@@ -337,6 +355,8 @@ class Resolvable:
                 found, value = Resolvable._lookup_ref_leaf(target, path)
                 if found:
                     return value
+                from glom import glom  # type: ignore[import]
+
                 return cast(str, glom(target, path))
             except Exception:
                 return match.group(0)
@@ -1679,7 +1699,7 @@ def parse_plugin_descriptor(yaml_str: str) -> PluginDescriptorCfg:
     Parse a plugin descriptor YAML into the strongly typed descriptor model.
     """
 
-    data = yaml.safe_load(yaml_str)
+    data = safe_load(yaml_str)
     if not isinstance(data, dict):
         raise ValueError("Plugin descriptor must be a YAML mapping.")
     descriptor = cast(dict[str, Any], data)
@@ -1792,8 +1812,11 @@ def parse_config(yaml_str: str) -> Config:
     into canonical string flags for fields managed via `boolify`.
     """
 
-    data = yaml.safe_load(yaml_str)
+    return _parse_config_data(safe_load(yaml_str))
 
+
+def _parse_config_data(data: dict[str, Any]) -> Config:
+    """Build a config from an already loaded YAML mapping."""
     return Config(
         env_templates=[
             _parse_environment_template(environment_template)
@@ -1840,6 +1863,8 @@ class ConfigMng:
     file_values_path: str
     user_values: Dict[str, str]
     config: Config
+    # Writes by any instance: plugin commands may hold their own manager.
+    store_count = 0
 
     def __init__(self, file_values_path: str):
         """
@@ -1849,6 +1874,7 @@ class ConfigMng:
         are stored.
         """
         self.file_values_path = os.path.expanduser(file_values_path)
+        self.env_values_paths: list[str] = []
         self.user_values = self.load_user_values()
         self.constants = Constants(
             SHPD_CONFIG_VALUES_FILE=self.file_values_path,
@@ -1907,9 +1933,10 @@ class ConfigMng:
 
         def replacer(match: Match[str]) -> str:
             var_name = match.group(1)
-            return variables.get(
-                var_name, os.environ.get(var_name, match.group(0))
-            )
+            if var_name in variables:
+                return variables[var_name]
+            EnvironmentLookups.record(var_name)
+            return os.environ.get(var_name, match.group(0))
 
         return pattern.sub(replacer, value)
 
@@ -2037,10 +2064,10 @@ class ConfigMng:
         :raises ValueError: If the configuration file is malformed.
         """
         with open(self.constants.SHPD_CONFIG_FILE, "r", encoding="utf-8") as f:
-            config_data = yaml.safe_load(f)
+            config_data = safe_load(f)
 
-        # Reparse through model constructors to normalize defaults/types.
-        config = parse_config(yaml.dump(config_data, sort_keys=False))
+        # Keep the model independent of the raw data, preserving YAML aliases.
+        config = _parse_config_data(deepcopy(config_data))
 
         # `envs_path` itself only references `user_values` (e.g.
         # `${shpd_path}`), so it's resolved directly from the raw YAML
@@ -2073,10 +2100,12 @@ class ConfigMng:
         # `config:` block below it), scoped to that environment's
         # subtree. See `EnvironmentCfg.env_values` and its
         # `Resolvable._walk_and_set` merge.
+        self.env_values_paths = []
         for env in config.envs or []:
             values_path = os.path.join(
                 resolved_envs_path, env.tag, ".shpd.values"
             )
+            self.env_values_paths.append(values_path)
             env.env_values = (
                 self.load_env_values(values_path, self.user_values) or None
             )
@@ -2105,6 +2134,7 @@ class ConfigMng:
         with open(self.constants.SHPD_CONFIG_FILE, "w", encoding="utf-8") as f:
             yaml.dump(config_dict, f, sort_keys=False)
         os.chmod(self.constants.SHPD_CONFIG_FILE, 0o600)
+        ConfigMng.store_count += 1
 
     @staticmethod
     def _redact_rendered_secrets(config_dict: dict[str, Any]) -> None:
@@ -2123,9 +2153,7 @@ class ConfigMng:
             for gate, compose_yaml in list(rendered_config.items()):
                 if not isinstance(compose_yaml, str):
                     continue
-                compose = cast(
-                    dict[str, Any], yaml.safe_load(compose_yaml) or {}
-                )
+                compose = cast(dict[str, Any], safe_load(compose_yaml) or {})
                 services = cast(dict[str, Any], compose.get("services") or {})
                 for service_value in services.values():
                     if not isinstance(service_value, dict):

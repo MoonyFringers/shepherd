@@ -7,13 +7,18 @@
 
 """Local certificate authority and leaf-certificate issuance."""
 
-from .cert import (
-    CaInfo,
-    CaNotInitializedError,
-    CertificateAuthorityMng,
-    LeafCert,
-    TlsError,
-)
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .cert import (
+        CaInfo,
+        CaNotInitializedError,
+        CertificateAuthorityMng,
+        LeafCert,
+        TlsError,
+    )
+
 
 __all__ = [
     "CaInfo",
@@ -22,3 +27,10 @@ __all__ = [
     "LeafCert",
     "TlsError",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "cert" or name in __all__:
+        cert = import_module(".cert", __name__)
+        return cert if name == "cert" else getattr(cert, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

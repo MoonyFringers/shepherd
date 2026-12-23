@@ -16,10 +16,17 @@ from completion.completion_probe import CompletionProbeMng
 from completion.completion_remote import CompletionRemoteMng
 from completion.completion_svc import CompletionSvcMng
 from config import ConfigMng
+from config.config import EnvironmentLookups
 
 if TYPE_CHECKING:
     from plugin import PluginRegistry
     from remote import RemoteMng
+
+
+@dataclass(frozen=True)
+class CompletionResult:
+    candidates: list[str]
+    cacheable: bool
 
 
 class CompletionMng(AbstractCompletionMng):
@@ -212,6 +219,8 @@ class CompletionMng(AbstractCompletionMng):
         self.cli_flags = cli_flags
         self.configMng = configMng
         self.plugin_registry = plugin_registry
+        self._cache_only = False
+        self._uncacheable_provider = False
         self.completionRemoteMng = CompletionRemoteMng(
             cli_flags, configMng, remoteMng
         )
@@ -249,6 +258,43 @@ class CompletionMng(AbstractCompletionMng):
                 if verb not in verbs:
                     verbs.append(verb)
         return merged
+
+    def get_completion_result(
+        self, args: list[str], *, cache_only: bool = False
+    ) -> CompletionResult:
+        """Return candidates and whether all consulted sources allow caching."""
+        self._uncacheable_provider = False
+        self._cache_only = cache_only
+        remote = self.completionRemoteMng
+        remote.cache_remote_accessed = False
+        remote.cache_only = cache_only
+        lookups = EnvironmentLookups.count
+        try:
+            candidates = self.get_completions(args)
+            return CompletionResult(
+                candidates,
+                not self._uncacheable_provider
+                and not remote.cache_remote_accessed
+                and EnvironmentLookups.count == lookups,
+            )
+        finally:
+            self._cache_only = False
+            remote.cache_only = False
+
+    def is_storable(self, args: list[str]) -> bool:
+        """Whether every word before the last was itself a suggestion.
+
+        A cache entry's file name holds these words. Anything typed freely,
+        such as a password, must not end up there.
+        """
+        return all(
+            word
+            in self.get_completion_result(
+                [*args[:i], "-" if word.startswith("-") else ""],
+                cache_only=True,
+            ).candidates
+            for i, word in enumerate(args[:-1])
+        )
 
     def is_scope_chosen(self, args: list[str]) -> bool:
         return bool(args) and args[0] in self.SCOPES
@@ -375,6 +421,10 @@ class CompletionMng(AbstractCompletionMng):
         for provider_spec in self.plugin_registry.completion_providers.get(
             scope, []
         ):
+            if not provider_spec.cacheable:
+                self._uncacheable_provider = True
+                if self._cache_only:
+                    continue
             provider = provider_spec.provider
             if callable(provider):
                 suggestions.extend(

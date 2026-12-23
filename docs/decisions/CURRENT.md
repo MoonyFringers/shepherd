@@ -186,3 +186,14 @@ After that, `shepctl self update` reads `LATEST` or uses a pinned version,
 checks the bundle's SHA-256 checksum, and runs its installer. Organization-specific
 bundle definitions and publishing live in the distributor's repository,
 not in core.
+
+## Shell completion cache (ADR-0011 — proposed)
+
+**Status: proposed.** Opened 2026-12-23. The bash completion script answers
+from files under `$XDG_CACHE_HOME/shepctl/completion/`, validated by
+modification time with builtins only, and runs `shepctl __complete_cached`
+on a miss. Python stays the only source of completion logic. Remote names
+come from the last known listing, refreshed in the background. Answers that
+use a remote, the process environment, or a plugin provider without
+`cacheable=True` never reach the files bash reads.
+`SHEPCTL_COMPLETION_CACHE=0` disables the cache.

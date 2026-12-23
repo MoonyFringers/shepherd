@@ -827,8 +827,7 @@ def test_collect_and_render_env_status_shows_endpoints_only_when_running(
 ):
     """A container's declared `endpoints:` render under its service node
     only while it's actually running -- a stopped container's endpoints
-    aren't reachable, so mustn't appear (matches sctl's own
-    `hlp_get_service_is_running` guard around its endpoint table)."""
+    aren't reachable, so mustn't appear."""
     mng = _new_environment_mng(mocker)
 
     endpoint = EndpointCfg(label="http", url="https://app.example.test")

@@ -9,6 +9,7 @@ import os
 import pwd
 import shutil
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -153,6 +154,7 @@ def install_binary() -> None:
 
     Util.console.print("[bold blue]Setting permissions...[/bold blue]")
     os.chmod(f"{install_shepctl_dir}/shepctl", 0o755)
+    os.utime(f"{install_shepctl_dir}/shepctl", None)
 
     symlink_dir = Path(
         os.environ.get("SYMLINK_DIR", str(defaults.symlink_dir))
@@ -307,9 +309,11 @@ def install_source() -> None:
 
     copy_python_sources(py_src_dir, install_shepctl_dir)
     shutil.copy2(py_src_dir / "version", install_shepctl_dir)
+    os.utime(install_shepctl_dir / "version", None)
     set_py_permissions(install_shepctl_dir)
     venv_path = create_virtualenv(install_shepctl_dir)
     install_requirements_in_venv(py_src_dir, venv_path)
+    compile_installed_sources(install_shepctl_dir, venv_path)
     create_wrapper_script(install_shepctl_dir, symlink_dir)
 
     Util.console.print(
@@ -317,6 +321,60 @@ def install_source() -> None:
         style="green",
     )
     Util.console.print("You can now run it with: shepctl", style="green")
+
+
+def compile_installed_sources(dest_dir: Path, venv_path: Path) -> None:
+    """Compile core with the installed interpreter, excluding its venv."""
+    script = """
+import compileall
+import os
+import sys
+
+ok = True
+for root, dirs, files in os.walk(sys.argv[1]):
+    dirs[:] = [d for d in dirs if d not in ('.venv', '__pycache__')]
+    cache = os.path.join(root, '__pycache__')
+    if os.path.isdir(cache):
+        for name in os.listdir(cache):
+            if name.endswith('.pyc'):
+                os.unlink(os.path.join(cache, name))
+    for name in files:
+        if name.endswith('.py'):
+            ok = compileall.compile_file(
+                os.path.join(root, name), force=True, quiet=1
+            ) and ok
+    cache = os.path.join(root, '__pycache__')
+    if os.path.isdir(cache):
+        os.chmod(cache, 0o755)
+        for name in os.listdir(cache):
+            if name.endswith('.pyc'):
+                os.chmod(os.path.join(cache, name), 0o644)
+sys.exit(0 if ok else 1)
+"""
+    env = os.environ.copy()
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    try:
+        subprocess.run(
+            [
+                str(venv_path / "bin" / "python"),
+                "-I",
+                "-c",
+                script,
+                str(dest_dir),
+            ],
+            env=env,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        # The error's own text would repeat the whole script above.
+        reason = (
+            f"exit code {exc.returncode}"
+            if isinstance(exc, subprocess.CalledProcessError)
+            else exc
+        )
+        Util.console.print(
+            f"Warning: bytecode compilation failed: {reason}", style="yellow"
+        )
 
 
 def set_py_permissions(dest_dir: Path) -> None:
