@@ -45,6 +45,18 @@ from util import Util, setup_logging
 from util.constants import DEFAULT_COMPOSE_COMMAND_LOG_LIMIT
 
 
+def _load_startup_config(config_mng: ConfigMng) -> None:
+    """Create the default if needed and report invalid config files."""
+    Util.ensure_config_file(config_mng.constants)
+    try:
+        config_mng.load()
+    except (yaml.YAMLError, OSError) as exc:
+        Util.print_error_and_die(
+            f"Invalid config file: {config_mng.constants.SHPD_CONFIG_FILE}\n"
+            f"Error: {exc}"
+        )
+
+
 class ShepherdMng:
     """
     Composition root for CLI managers/factories.
@@ -80,8 +92,7 @@ class ShepherdMng:
         )
         self.cli_flags = cli_flags
         Util.ensure_shpd_dirs(self.configMng.constants)
-        Util.ensure_config_file(self.configMng.constants)
-        self.configMng.load()
+        _load_startup_config(self.configMng)
         self.configMng.ensure_dirs()
         self.pluginMng = PluginMng(self.cli_flags, self.configMng)
         self.svcFactory = ShpdServiceFactory(self.configMng)
@@ -147,8 +158,7 @@ def _load_plugin_runtime_for_click(ctx: click.Context) -> PluginRuntimeMng:
     Util.ensure_config_values_file(shpd_conf)
     configMng = ConfigMng(shpd_conf)
     Util.ensure_shpd_dirs(configMng.constants)
-    Util.ensure_config_file(configMng.constants)
-    configMng.load()
+    _load_startup_config(configMng)
     configMng.ensure_dirs()
     runtime_mng = PluginRuntimeMng(configMng)
     root_ctx.meta["plugin_runtime_mng"] = runtime_mng

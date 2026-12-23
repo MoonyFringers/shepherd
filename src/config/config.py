@@ -1793,8 +1793,11 @@ def parse_config(yaml_str: str) -> Config:
     into canonical string flags for fields managed via `boolify`.
     """
 
-    data = safe_load(yaml_str)
+    return _parse_config_data(safe_load(yaml_str))
 
+
+def _parse_config_data(data: dict[str, Any]) -> Config:
+    """Build a config from an already loaded YAML mapping."""
     return Config(
         env_templates=[
             _parse_environment_template(environment_template)
@@ -2040,8 +2043,8 @@ class ConfigMng:
         with open(self.constants.SHPD_CONFIG_FILE, "r", encoding="utf-8") as f:
             config_data = safe_load(f)
 
-        # Reparse through model constructors to normalize defaults/types.
-        config = parse_config(yaml.dump(config_data, sort_keys=False))
+        # Keep the model independent of the raw data, preserving YAML aliases.
+        config = _parse_config_data(deepcopy(config_data))
 
         # `envs_path` itself only references `user_values` (e.g.
         # `${shpd_path}`), so it's resolved directly from the raw YAML

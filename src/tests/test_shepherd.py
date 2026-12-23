@@ -2850,3 +2850,72 @@ def test_cli_update_is_scoped(shpd_conf: tuple[Path, Path], runner: CliRunner):
     result = runner.invoke(cli, ["update", "--help"])
 
     assert result.exit_code != 0
+
+
+@pytest.mark.parametrize("plugin_bootstrap", [False, True])
+@pytest.mark.parametrize("create_default", [False, True])
+def test_startup_reads_config_once(
+    shpd_conf: tuple[Path, Path],
+    mocker: MockerFixture,
+    plugin_bootstrap: bool,
+    create_default: bool,
+) -> None:
+    import config.config as config_module
+    from shepctl import _load_plugin_runtime_for_click
+
+    config_path = shpd_conf[0] / ".shpd.yaml"
+    if not create_default:
+        config_path.write_text(
+            read_fixture("shpd", "shpd.yaml"), encoding="utf-8"
+        )
+    original = config_module.safe_load
+    loaded_paths: list[str] = []
+
+    def record_load(stream: object) -> object:
+        name = getattr(stream, "name", None)
+        if name == str(config_path):
+            loaded_paths.append(name)
+        return original(stream)
+
+    config_load = mocker.patch(
+        "config.config.safe_load", side_effect=record_load
+    )
+    dump = mocker.spy(config_module.yaml, "dump")
+    if plugin_bootstrap:
+        _load_plugin_runtime_for_click(click.Context(cli))
+    else:
+        ShepherdMng(load_runtime_plugins=False)
+    assert loaded_paths == [str(config_path)]
+    assert config_load.call_count == 1
+    assert dump.call_count == (1 if create_default else 0)
+    assert config_path.is_file()
+
+
+@pytest.mark.parametrize("plugin_bootstrap", [False, True])
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_startup_reports_invalid_config(
+    shpd_conf: tuple[Path, Path],
+    mocker: MockerFixture,
+    plugin_bootstrap: bool,
+    unreadable: bool,
+) -> None:
+    from shepctl import _load_plugin_runtime_for_click
+
+    config_path = shpd_conf[0] / ".shpd.yaml"
+    config_path.write_text("invalid: [", encoding="utf-8")
+    if unreadable:
+        mocker.patch(
+            "config.config.safe_load", side_effect=OSError("unreadable")
+        )
+    error = mocker.spy(
+        __import__("util", fromlist=["Util"]).Util, "print_error_and_die"
+    )
+    with pytest.raises(SystemExit) as exc:
+        if plugin_bootstrap:
+            _load_plugin_runtime_for_click(click.Context(cli))
+        else:
+            ShepherdMng(load_runtime_plugins=False)
+    assert exc.value.code == 1
+    assert error.call_args.args[0].startswith(
+        f"Invalid config file: {config_path}\nError: "
+    )

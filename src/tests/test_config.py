@@ -11,7 +11,7 @@ import subprocess
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import mock_open
+from unittest.mock import mock_open, patch
 
 import pytest
 import yaml
@@ -3314,3 +3314,71 @@ def test_render_container_network_aliases():
             ContainerCfg(tag="pg", network_mode="host", network_aliases=["db"]),
             labels=None,
         )
+
+
+def test_config_fixtures_match_previous_round_trip() -> None:
+    from config.config import _parse_config_data, cfg_asdict
+    from util.yaml_loader import safe_load
+
+    fixtures = Path(__file__).parent / "fixtures"
+    for path in fixtures.rglob("shpd*.yaml"):
+        data = safe_load(path.read_text(encoding="utf-8"))
+        old = parse_config(yaml.dump(data, sort_keys=False))
+        new = _parse_config_data(deepcopy(data))
+        assert cfg_asdict(new, raw=True) == cfg_asdict(old, raw=True), path
+
+
+@pytest.mark.parametrize("with_date", [False, True])
+def test_anchored_config_matches_previous_load_and_store(
+    tmp_path: Path, with_date: bool
+) -> None:
+    from config.config import _parse_config_data
+    from util.yaml_loader import safe_load
+
+    values = read_fixture("cfg", "values.conf").replace(
+        "${test_path}", str(tmp_path)
+    )
+    values_path = tmp_path / "values.conf"
+    values_path.write_text(values, encoding="utf-8")
+    manager = ConfigMng(str(values_path))
+    config_path = Path(manager.constants.SHPD_CONFIG_FILE)
+    document = """\
+templates_path: /tmp/templates
+envs_path: /tmp/envs
+plugins:
+  - id: first
+    config: &shared
+      list: [one, two]
+      date: 2020-01-02
+      1: value
+  - id: second
+    config: *shared
+env_templates: []
+service_templates: []
+envs: []
+"""
+    if not with_date:
+        document = document.replace("      date: 2020-01-02\n", "")
+    config_path.write_text(document, encoding="utf-8")
+    raw = safe_load(document)
+    model = _parse_config_data(deepcopy(raw))
+    assert model.plugins and model.plugins[0].config and model.plugins[1].config
+    model.plugins[0].config["list"].append("three")
+    assert raw["plugins"][0]["config"]["list"] == ["one", "two"]
+    assert model.plugins[1].config["list"] == ["one", "two", "three"]
+
+    original_builder = _parse_config_data
+    with patch(
+        "config.config._parse_config_data",
+        side_effect=lambda data: original_builder(
+            safe_load(yaml.dump(data, sort_keys=False))
+        ),
+    ):
+        old = manager.load_config()
+    manager.store_config(old)
+    old_text = config_path.read_text(encoding="utf-8")
+    assert ("&id001" in old_text) is with_date
+    config_path.write_text(document, encoding="utf-8")
+    new = manager.load_config()
+    manager.store_config(new)
+    assert config_path.read_text(encoding="utf-8") == old_text
